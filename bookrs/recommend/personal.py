@@ -18,10 +18,19 @@ counts now, with no refit.
 ratings         answer
 ==============  =====================================================
 none            the works most readers chose
-one to four     a solve over the rated works only -- stays close to
-                the popular list, which is the better answer this early
-five or more    the full solve against the whole catalogue
+one or two      0.75 x a solve over the rated works only (close to
+                the popular list) + 0.25 x the full solve against the
+                whole catalogue (close to the reader's genre)
+three to nine   0.5 x each
+ten to 19       0.25 x rated-only + 0.75 x full
+twenty or more  the full solve alone
 ==============  =====================================================
+
+The weights are ``folding.RATED_ONLY_WEIGHT``; each solve's scores are
+rescaled to 0-1 before they are mixed. Measured on 10,000 readers the
+model was not trained on, the mix beat either solve alone from three to
+ten ratings, and at one rating followed the reader's genre more for the
+same accuracy.
 
 Content similarity is not blended in. Measured, the best weight for it
 was 0 to 0.1 at every stage and the gain at 0.1 was under a thousandth
@@ -58,7 +67,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from bookrs.recommend.confidence import rating_confidence
-from bookrs.recommend.folding import FactorSpace, place_reader
+from bookrs.recommend.folding import FactorSpace, reader_scores
 
 log = logging.getLogger("bookrs.recommend.personal")
 
@@ -83,8 +92,9 @@ def work_key(title: str, authors) -> str:
 
 METHODS = {
     "none": "most-rated works (no ratings yet)",
-    "few": "placed from the rated works only (fewer than five ratings)",
-    "full": "placed against the whole catalogue (five or more ratings)",
+    "few": "placed from the rated works, mixed with the whole catalogue (fewer than five ratings)",
+    "full": "placed against the whole catalogue (five or more ratings; mixed with "
+            "the rated works below twenty)",
 }
 
 
@@ -129,14 +139,12 @@ def recommend(space: FactorSpace, ratings, limit: int = 10,
     rated = {int(w) for w, _, _ in ratings}
     groups = space.groups if space.groups is not None else np.arange(len(space))
     rated_groups = {int(groups[space.index[w]]) for w in rated if w in space.index}
-    x, method = place_reader(
+    scores, method = reader_scores(
         {int(w): float(rating_confidence(r, 1.0 if d else 0.0)) for w, r, d in ratings},
         space, regularization)
 
-    if x is None:
+    if scores is None:
         scores = space.n_patrons.astype(np.float32)
-    else:
-        scores = space.factors @ x
     scores = scores.astype(np.float32, copy=True)
     # Every edition of a book the reader rated, not only the record they
     # rated.

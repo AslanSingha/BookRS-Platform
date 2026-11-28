@@ -100,8 +100,11 @@ ratings so far.* The terminal marks with `+` the books that were not there befor
 lists the ones that left.
 
 **Say:** nothing was retrained. Each time the patron opens the page,
-their place among the books is computed from their ratings. With fewer
-than five ratings, they are placed using the books they rated only.
+their place among the books is computed from their ratings, two ways
+mixed: from the books they rated only, which stays near what most
+readers chose, and against the whole catalogue, which follows their
+taste. With few ratings the first weighs more; the second takes over
+as ratings grow.
 
 **Do:** rate the last two, then:
 ```bash
@@ -112,8 +115,10 @@ tools/demo.sh list demo2
 **Expect:** the note *Based on your 5 ratings.*, and the list moves
 further toward the taste you chose.
 
-**Say:** from five ratings, the reader is placed against the whole
-catalogue (full folding-in).
+**Say:** from five ratings the whole-catalogue placement (full
+folding-in) weighs as much as the rated-books one; from twenty it is
+used alone. The mix was chosen by measuring it on 10,000 readers the
+model had never seen.
 
 ## 4. Retraining (3 min)
 

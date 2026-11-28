@@ -791,8 +791,8 @@ def patron_search(
         0.7 * meaning + 0.3 * taste
 
     with both rescaled to 0-1 across the candidates; taste is the
-    patron's vector (folding.place_reader, as for recommendations)
-    against the work's factors. A patron with no ratings, or a library
+    patron's scores (folding.reader_scores, as for recommendations)
+    for the work. A patron with no ratings, or a library
     with no model, gets the plain meaning order and method "none".
     Words that found no close match (the best candidate below
     PERSONAL_SEARCH_MIN_MATCH) get the plain meaning order too, whatever
@@ -805,7 +805,7 @@ def patron_search(
     after the order has changed.
     """
     from bookrs.recommend.confidence import rating_confidence
-    from bookrs.recommend.folding import place_reader
+    from bookrs.recommend.folding import reader_scores
     from bookrs.recommend.personal import load_ratings
 
     _authorise_patron(x_bookrs_token, x_bookrs_patron)
@@ -816,22 +816,22 @@ def patron_search(
         ratings = load_ratings(conn, source_id, x_bookrs_patron)
         space = _spaces.get(conn, source_id) if ratings else None
 
-    vector, method = (None, "none")
+    scores, method = (None, "none")
     if space is not None:
-        vector, method = place_reader(
+        scores, method = reader_scores(
             {int(w): float(rating_confidence(r, 1.0 if d else 0.0))
              for w, r, d in ratings}, space)
 
     reordered = False
     close = bool(found) and max(w.score for w in found) >= PERSONAL_SEARCH_MIN_MATCH
-    if vector is not None and close:
+    if scores is not None and close:
         reordered = True
         meaning = np.array([w.score for w in found], dtype=np.float32)
         taste = np.full(len(found), np.nan, dtype=np.float32)
         for j, w in enumerate(found):
             row = space.index.get(w.id)
             if row is not None:
-                taste[j] = float(space.factors[row] @ vector)
+                taste[j] = float(scores[row])
         # A book with no factors (no one has rated it) gets the lowest
         # taste among the candidates: no evidence for it, none against.
         taste = np.where(np.isnan(taste), np.nanmin(taste) if np.isfinite(taste).any()

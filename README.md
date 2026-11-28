@@ -55,7 +55,7 @@ reference only.
 | Interface | Vue prototype | Koha's own OPAC, through a plugin |
 | Schema | Books table | Works / items separation |
 | Signal | Ratings, c = 1 + 2r + 3δ | The same ratings, read from Koha |
-| New readers | Four stages | Three stages, chosen by measurement |
+| New readers | Four stages | Two solves mixed by number of ratings, chosen by measurement |
 | Embedding model | English-only | Multilingual |
 | Updating | Manual | A scheduler: read, embed, retrain on set cadences |
 

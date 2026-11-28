@@ -40,9 +40,12 @@ because they have none.
   rather than being left out. One extra matrix, computed once.
 * *The thesis's stages* -- content below five ratings; from five,
   0.7 * content + 0.3 * folding-in; from twenty, 0.3 * content + 0.7.
+* *Rated-only below 5, then full* -- what the OPAC served before step 29:
+  below five ratings the rated-only solve, from five the full solve.
 * *The platform's stages* -- what the OPAC serves
-  (``bookrs/recommend/personal.py``): below five ratings the rated-only
-  solve, with the ratings' real confidences; from five, the full solve.
+  (``bookrs/recommend/folding.reader_scores``): the two solves mixed
+  with ``folding.rated_only_weight(n)`` on the rated-only one, imported
+  from there so this row is the code that runs.
 * *Rated-only + full* -- the two solves blended, ``b * rated-only +
   (1 - b) * full`` after rescaling each to 0-1 per reader, for b = 0.75,
   0.5, 0.25. Below five ratings the rated-only solve is the more accurate
@@ -50,6 +53,10 @@ because they have none.
   whether a blend keeps some of both.
 * *Best blend* -- alpha chosen per column on half the cold readers and
   scored, like every other row, on the other half.
+
+The weight on the rated-only solve is also chosen per column on the
+tuning half, from 1, 0.75, 0.5, 0.25 and 0, by P@10 as alpha is; the
+report prints it beside the weight the platform uses.
 
 **Measures.** Beside the thesis's P@10, MRR and HR@10 (any held-out
 rating counts), the revised evaluation's (``revised.py``): P@10 with
@@ -77,11 +84,13 @@ from bookrs.evaluation.thesis import (
     CONFIDENCE, blend, content_scores, evaluate, fit, load, load_embeddings,
     restrict, slice_works, split,
 )
+from bookrs.recommend.folding import rated_only_weight
 
 log = logging.getLogger("bookrs.evaluation")
 
 STEPS = (1, 3, 5, 10, 20)
 ALPHAS = (0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0)
+RATED_ONLY = (1.0, 0.75, 0.5, 0.25, 0.0)
 
 
 def thesis_stage_alpha(n: int) -> float:
@@ -230,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
 
     results: dict[str, list] = {}
     chosen: list[float] = []
+    chosen_b: list[float] = []
 
     for n in STEPS:
         shown = ~warm & (position < n)
@@ -247,10 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         slot[rows] = np.arange(len(rows))
         x_thesis = fold_in(as_thesis[rows], book_f, a.regularization, None)
         x_full = fold_in(given[rows], book_f, a.regularization, gram)
-        # The platform: the rated-only solve with real confidences below
-        # five ratings, the full solve from five.
         x_rated = fold_in(given[rows], book_f, a.regularization, None)
-        x_platform = x_full if n >= 5 else x_rated
+        x_before = x_full if n >= 5 else x_rated
 
         def content(who):
             return content_scores(binary, count, vectors, who)
@@ -265,6 +273,13 @@ def main(argv: list[str] | None = None) -> int:
                 return content
             return lambda who: blend(alpha, content(who), cf(who))
 
+        def solves(b):
+            if b >= 1.0:
+                return folded(x_rated)
+            if b <= 0.0:
+                return folded(x_full)
+            return lambda who: blend(b, folded(x_rated)(who), folded(x_full)(who))
+
         def popular(who):
             return np.tile(popularity, (len(who), 1))
 
@@ -272,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
                  for al in ALPHAS]
         best = ALPHAS[int(np.argmax(sweep))]
         chosen.append(best)
+        sweep = [evaluate(solves(b), given, target, tuning).p10 for b in RATED_ONLY]
+        chosen_b.append(RATED_ONLY[int(np.argmax(sweep))])
 
         own = (reader_genres([binary[r].indices for r in scored], genre, len(genre_names))
                if genre_names else [])
@@ -281,18 +298,18 @@ def main(argv: list[str] | None = None) -> int:
                 ("folding-in, as in the thesis", folded(x_thesis)),
                 ("folding-in, full", folded(x_full)),
                 ("the thesis's stages", mix(thesis_stage_alpha(n), folded(x_thesis))),
-                ("the platform's stages", folded(x_platform)),
-                *((f"rated-only {b:g} + full {1 - b:g}",
-                   (lambda b: lambda who: blend(b, folded(x_rated)(who),
-                                                folded(x_full)(who)))(b))
+                ("rated-only below 5, then full", folded(x_before)),
+                *((f"rated-only {b:g} + full {1 - b:g}", solves(b))
                   for b in (0.75, 0.5, 0.25)),
+                ("the platform's stages", solves(rated_only_weight(n))),
                 ("best blend, content + full folding-in", mix(best, folded(x_full)))):
             m, top10 = score_method(name, rows_fn, scored, given, liked, target, loo, chunk)
             if genre_names:
                 match, expected, _ = genre_match(top10, own, genre, share)
                 m.genre = {"match": match, "random": expected}
             results.setdefault(name, []).append(m)
-        log.info("%2d revealed: done (alpha %.1f chosen)", n, best)
+        log.info("%2d revealed: done (alpha %.1f, rated-only weight %g chosen)",
+                 n, best, chosen_b[-1])
 
     first = next(iter(results.values()))[0]
     head = f"{'ratings revealed':40}" + "".join(f"{n:>9}" for n in STEPS)
@@ -332,6 +349,10 @@ def main(argv: list[str] | None = None) -> int:
             + "".join(f"{al:>9.1f}" for al in chosen),
             f"{'alpha in the thesis at that stage':40}"
             + "".join(f"{thesis_stage_alpha(n):>9.1f}" for n in STEPS),
+            f"{'rated-only weight chosen on tuning half':40}"
+            + "".join(f"{b:>9.2f}" for b in chosen_b),
+            f"{'rated-only weight the platform uses':40}"
+            + "".join(f"{rated_only_weight(n):>9.2f}" for n in STEPS),
             f"standard error on P@10 is about {get(first.heldout_any, 'p10_se'):.4f} "
             "throughout."]
     print("\n".join(out))

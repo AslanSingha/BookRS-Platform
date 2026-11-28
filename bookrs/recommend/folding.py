@@ -60,7 +60,8 @@ import numpy as np
 from bookrs.recommend.confidence import ConfidenceWeights, Interaction, confidence
 
 __all__ = ["FoldedPatron", "fold_in", "FactorSpace", "place_reader",
-           "FULL_SOLVE_FROM"]
+           "reader_scores", "rated_only_weight", "FULL_SOLVE_FROM",
+           "RATED_ONLY_WEIGHT"]
 
 
 @dataclass(frozen=True)
@@ -177,15 +178,36 @@ def fold_in(
 # That measurement was on ratings. fold_in() is left as it is for the
 # loan path, where nothing has been measured, and the functions below
 # are what a personalised answer should be built on.
+#
+# Step 28 measured the two solves mixed (RATED_ONLY_WEIGHT below): the
+# mix beats either alone from three to ten ratings, so a list is built
+# from both (reader_scores) until twenty ratings.
 # --------------------------------------------------------------------
 
-#: Observations from which the whole-catalogue solve is used.
+#: Observations from which a reader counts as placed against the whole
+#: catalogue: the method is "full" from here, "few" below. The page says
+#: "so far" below it. The mix of solves is RATED_ONLY_WEIGHT's to decide.
 FULL_SOLVE_FROM = 5
 
-#: Confidence given to each observation in the observed-only solve. The
-#: thesis's recommender passes every rating as 1.0, so every confidence
-#: is 1 + 2 * 1. Kept, because this is the setting that was measured.
-_FEW_CONFIDENCE = 3.0
+#: How much of a reader's list comes from the rated-only solve, the rest
+#: from the full solve, by usable ratings: ``(from, weight)``. Measured on
+#: 10,000 readers withheld from training (bookrs/evaluation/coldstart.py,
+#: step 28): a blend beat either solve alone from three to ten ratings on
+#: every accuracy measure (liked P@10, 3 ratings: 0.125 of the ceiling
+#: against 0.110 rated-only; 5 ratings: 0.138 against 0.119 full); at one
+#: rating 0.75 matched the rated-only accuracy within about two standard
+#: errors and followed the reader's genre more (2.22x random against
+#: 1.85x); from twenty the full solve alone is as good as any blend.
+RATED_ONLY_WEIGHT = ((1, 0.75), (3, 0.5), (10, 0.25), (20, 0.0))
+
+
+def rated_only_weight(n: int) -> float:
+    """Weight on the rated-only solve for a reader with ``n`` usable ratings."""
+    weight = 1.0
+    for start, w in RATED_ONLY_WEIGHT:
+        if n >= start:
+            weight = w
+    return weight
 
 
 @dataclass(frozen=True)
@@ -233,6 +255,25 @@ class FactorSpace:
         return len(self.work_ids)
 
 
+def _known(confidences, space):
+    return [(space.index[w], c) for w, c in confidences.items() if w in space.index]
+
+
+def _solve(known, space: "FactorSpace", regularization: float, full: bool) -> np.ndarray:
+    """One reader vector. ``full``: the whole-catalogue solve (Hu, Koren and
+    Volinsky); otherwise only the rated works take part. Both use the
+    ratings' real confidences."""
+    rows = np.array([r for r, _ in known], dtype=np.int64)
+    B = space.factors[rows].astype(np.float64)
+    c = np.array([c for _, c in known], dtype=np.float64)
+    eye = regularization * np.eye(B.shape[1])
+    if full:
+        x = np.linalg.solve(space.gram + (B.T * (c - 1.0)) @ B + eye, B.T @ c)
+    else:
+        x = np.linalg.solve((B.T * c) @ B + eye, B.T @ c)
+    return x.astype(np.float32)
+
+
 def place_reader(confidences: Mapping[int, float], space: FactorSpace,
                  regularization: float = 0.1) -> tuple[np.ndarray | None, str]:
     """A reader's vector in the factor space, and which solve produced it.
@@ -240,25 +281,45 @@ def place_reader(confidences: Mapping[int, float], space: FactorSpace,
     ``confidences`` maps each work the reader has rated to the
     confidence of that rating. Works with no factors are ignored.
 
-    Returns ``(None, "none")`` for a reader with nothing usable: there is
-    no vector to compute, and the caller should show what most readers
-    chose. Otherwise the vector ``x`` is such that ``space.factors @ x``
-    scores every work -- unnormalised on purpose, because it is used for
-    ranking one reader's list, not compared across readers.
+    Returns ``(None, "none")`` for a reader with nothing usable. Otherwise
+    the rated-only solve below FULL_SOLVE_FROM ratings ("few") and the
+    full solve from it ("full"). A list is built from ``reader_scores``,
+    which mixes the two; this is the single vector, for a caller that
+    needs one.
     """
-    known = [(space.index[w], c) for w, c in confidences.items() if w in space.index]
+    known = _known(confidences, space)
     if not known:
         return None, "none"
+    full = len(known) >= FULL_SOLVE_FROM
+    return _solve(known, space, regularization, full), "full" if full else "few"
 
-    rows = np.array([r for r, _ in known], dtype=np.int64)
-    B = space.factors[rows].astype(np.float64)
-    eye = regularization * np.eye(B.shape[1])
 
-    if len(known) < FULL_SOLVE_FROM:
-        c = np.full(len(known), _FEW_CONFIDENCE)
-        x = np.linalg.solve((B.T * c) @ B + eye, B.T @ c)
-        return x.astype(np.float32), "few"
+def _unit(x: np.ndarray) -> np.ndarray:
+    """Rescaled to 0-1, as the evaluation's blend does (thesis._unit)."""
+    lo, hi = float(x.min()), float(x.max())
+    return (x - lo) / (hi - lo + 1e-9)
 
-    c = np.array([c for _, c in known], dtype=np.float64)
-    x = np.linalg.solve(space.gram + (B.T * (c - 1.0)) @ B + eye, B.T @ c)
-    return x.astype(np.float32), "full"
+
+def reader_scores(confidences: Mapping[int, float], space: FactorSpace,
+                  regularization: float = 0.1) -> tuple[np.ndarray | None, str]:
+    """A score for every work for this reader, and the method name.
+
+    ``w * rated-only + (1 - w) * full``, each solve's scores rescaled to
+    0-1 across the catalogue first, with ``w = rated_only_weight(n)``.
+    Higher is better; only the order within this reader's list means
+    anything. ``(None, "none")`` for a reader with no usable ratings.
+    """
+    known = _known(confidences, space)
+    if not known:
+        return None, "none"
+    n = len(known)
+    method = "full" if n >= FULL_SOLVE_FROM else "few"
+    w = rated_only_weight(n)
+    Y = space.factors
+    if w >= 1.0:
+        return (Y @ _solve(known, space, regularization, False)).astype(np.float32), method
+    full = Y @ _solve(known, space, regularization, True)
+    if w <= 0.0:
+        return full.astype(np.float32), method
+    rated = Y @ _solve(known, space, regularization, False)
+    return (w * _unit(rated) + (1.0 - w) * _unit(full)).astype(np.float32), method
