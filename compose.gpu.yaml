@@ -1,0 +1,33 @@
+# Embedding on an NVIDIA GPU. Add to compose.yaml when the machine has one:
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml --profile schedule up -d --build schedule-embed
+#
+# or, to make it the default for every command, add to .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+#
+# Needs the NVIDIA driver and Docker's GPU support (Docker Desktop on
+# Windows provides it through WSL2): `docker run --rm --gpus all ubuntu
+# nvidia-smi` must print the GPU. Without this file the services encode on
+# the CPU, as a library server would.
+#
+# BOOKRS_EMBED_DEVICE=cuda here, so a GPU that cannot be reached is an
+# error at start, not a run that quietly takes hours on the CPU.
+
+x-gpu: &gpu
+  build:
+    dockerfile: docker/embedding-gpu.Dockerfile
+  environment:
+    BOOKRS_EMBED_DEVICE: "${BOOKRS_EMBED_DEVICE:-cuda}"
+    BOOKRS_EMBED_BATCH_SIZE: "${BOOKRS_EMBED_BATCH_SIZE:-256}"
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  embedding: *gpu
+  schedule-embed: *gpu

@@ -441,6 +441,24 @@ docker compose exec schedule-refit python -m bookrs.schedule refit --now
 The API needs no restart: it takes in the new books while they are
 embedded (see "How quickly the API sees a change" below).
 
+### Embedding on a GPU
+
+The embedding services encode on the CPU by default: a library's server
+usually has no GPU. On a machine with an NVIDIA GPU, `compose.gpu.yaml`
+builds them with CUDA PyTorch and gives them the GPU (the thesis's own
+setup). The vectors are the same either way, so a catalogue can be
+switched part-way through.
+
+```bash
+nvidia-smi && docker run --rm --gpus all ubuntu nvidia-smi   # both must print the GPU
+docker compose -f compose.yaml -f compose.gpu.yaml --profile schedule up -d --build schedule-embed
+docker compose logs --tail 5 schedule-embed    # "encoder: ... on cuda (<GPU name>)"
+```
+
+To use it for every command, add `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`
+to `.env`. `BOOKRS_EMBED_BATCH_SIZE` (256 on the GPU, 128 on the CPU)
+trades memory for speed; lower it if a small GPU runs out of memory.
+
 Never pass `-d` to `bulkmarcimport.pl`: it deletes every record in Koha
 first. A chunk that stopped part-way is not imported again (its first
 records would be doubled): `ucsd_full.py marc --missing-only` writes the

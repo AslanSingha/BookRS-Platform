@@ -180,3 +180,60 @@ class TestStaleness:
     def test_deleted_works_are_not_embedded(self, conn):
         conn.execute("UPDATE works SET deleted_at=now() WHERE id=1")
         assert 1 not in self._stale_ids(conn)
+
+
+class TestDevice:
+    """Where the encoder runs: pick_device, without loading a model."""
+
+    def test_auto_takes_the_gpu_when_there_is_one(self):
+        from bookrs.embedding.encoder import pick_device
+
+        assert pick_device(None, True) == "cuda"
+        assert pick_device("auto", False) == "cpu"
+        assert pick_device(" CPU ", True) == "cpu"
+
+    def test_asking_for_the_gpu_without_one_is_an_error(self):
+        from bookrs.embedding.encoder import pick_device
+
+        with pytest.raises(RuntimeError, match="compose.gpu.yaml"):
+            pick_device("cuda", False)
+        with pytest.raises(ValueError):
+            pick_device("gpu", True)
+
+    def test_batch_size_from_the_environment(self, monkeypatch):
+        from bookrs.embedding.encoder import default_batch_size
+
+        monkeypatch.delenv("BOOKRS_EMBED_BATCH_SIZE", raising=False)
+        assert default_batch_size() == 128
+        monkeypatch.setenv("BOOKRS_EMBED_BATCH_SIZE", "256")
+        assert default_batch_size() == 256
+
+
+class TestGpuCompose:
+    """The GPU override builds a CUDA image for exactly the embedding
+    services and leaves the default CPU-only."""
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_override_reserves_the_gpu_for_the_embedding_services(self):
+        yaml = pytest.importorskip("yaml")
+        path = os.path.join(self.ROOT, "compose.gpu.yaml")
+        if not os.path.exists(path):
+            pytest.skip("compose.gpu.yaml not in this image")
+        with open(path, encoding="utf-8") as fh:
+            spec = yaml.safe_load(fh)
+        assert set(spec["services"]) == {"embedding", "schedule-embed"}
+        for svc in spec["services"].values():
+            assert svc["build"]["dockerfile"] == "docker/embedding-gpu.Dockerfile"
+            dev = svc["deploy"]["resources"]["reservations"]["devices"][0]
+            assert dev["driver"] == "nvidia" and "gpu" in dev["capabilities"]
+            assert "cuda" in svc["environment"]["BOOKRS_EMBED_DEVICE"]
+
+    def test_the_default_image_stays_cpu_only(self):
+        for name, want in (("embedding.Dockerfile", "whl/cpu"),
+                           ("embedding-gpu.Dockerfile", "whl/cu126")):
+            path = os.path.join(self.ROOT, "docker", name)
+            if not os.path.exists(path):
+                pytest.skip("docker/ not in this image")
+            with open(path, encoding="utf-8") as fh:
+                assert want in fh.read(), name

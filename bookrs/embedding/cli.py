@@ -37,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
              "Changing this re-embeds the whole catalogue, since vectors "
              "from different models are not comparable.",
     )
-    p.add_argument("--batch-size", type=int, default=128)
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="Texts per batch (default: BOOKRS_EMBED_BATCH_SIZE, else 128).")
     p.add_argument("--source-id", type=int, default=None,
                    help="Restrict to one source (default: all).")
     p.add_argument(

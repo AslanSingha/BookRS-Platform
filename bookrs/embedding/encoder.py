@@ -65,21 +65,57 @@ class EncodedWork:
     is_title_only: bool
 
 
+def pick_device(setting: str | None, cuda_available: bool) -> str:
+    """Where to encode: ``BOOKRS_EMBED_DEVICE`` is ``auto`` (the default:
+    the GPU when PyTorch can see one, else the CPU), ``cpu`` or ``cuda``.
+
+    ``cuda`` asked for and not there is an error, not a quiet fall back to
+    the CPU: a run expected to take minutes would take hours.
+
+    The vectors are the same either way, to float rounding: the model and
+    its pooling do not change, so a catalogue half encoded on the CPU and
+    half on the GPU is one vector space, and EMBEDDER_VERSION stays.
+    """
+    setting = (setting or "auto").strip().lower()
+    if setting not in ("auto", "cpu", "cuda"):
+        raise ValueError(f"BOOKRS_EMBED_DEVICE must be auto, cpu or cuda, not {setting!r}")
+    if setting == "cuda" and not cuda_available:
+        raise RuntimeError(
+            "BOOKRS_EMBED_DEVICE=cuda, but PyTorch sees no GPU. The CPU image has "
+            "no CUDA: start the embedding services with compose.gpu.yaml "
+            "(see README, 'Embedding on a GPU').")
+    if setting == "auto":
+        return "cuda" if cuda_available else "cpu"
+    return setting
+
+
+def default_batch_size() -> int:
+    """``BOOKRS_EMBED_BATCH_SIZE``, else 128."""
+    return int(os.environ.get("BOOKRS_EMBED_BATCH_SIZE") or 128)
+
+
 class Encoder:
     """Wraps a sentence-transformer with the project's pooling rule."""
 
-    def __init__(self, model_name: str | None = None, batch_size: int = 128):
+    def __init__(self, model_name: str | None = None, batch_size: int | None = None,
+                 device: str | None = None):
         # Imported lazily: sentence-transformers pulls in PyTorch, and
         # the text-assembly module above must stay importable without it.
+        import torch
         from sentence_transformers import SentenceTransformer
 
         self.model_name = model_name or os.environ.get("EMBEDDING_MODEL", DEFAULT_MODEL)
-        self.batch_size = batch_size
-        self.model = SentenceTransformer(self.model_name)
+        self.batch_size = batch_size or default_batch_size()
+        self.device = pick_device(device or os.environ.get("BOOKRS_EMBED_DEVICE"),
+                                  torch.cuda.is_available())
+        self.model = SentenceTransformer(self.model_name, device=self.device)
         self.dimensions = self.model.get_sentence_embedding_dimension()
         self.max_tokens = self.model.max_seq_length
-        log.info("encoder: %s dim=%d max_tokens=%d",
-                 self.model_name, self.dimensions, self.max_tokens)
+        where = (f"cuda ({torch.cuda.get_device_name(0)})" if self.device == "cuda"
+                 else "cpu")
+        log.info("encoder: %s dim=%d max_tokens=%d on %s, batches of %d",
+                 self.model_name, self.dimensions, self.max_tokens, where,
+                 self.batch_size)
 
     def encode(self, texts: list[WorkText]) -> np.ndarray:
         """Encode works, averaging core and description where both exist.
