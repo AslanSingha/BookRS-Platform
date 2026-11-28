@@ -181,7 +181,7 @@ def fold_in(
 #
 # Step 28 measured the two solves mixed (RATED_ONLY_WEIGHT below): the
 # mix beats either alone from three to ten ratings, so a list is built
-# from both (reader_scores) until twenty ratings.
+# from both (reader_scores).
 # --------------------------------------------------------------------
 
 #: Observations from which a reader counts as placed against the whole
@@ -190,15 +190,21 @@ def fold_in(
 FULL_SOLVE_FROM = 5
 
 #: How much of a reader's list comes from the rated-only solve, the rest
-#: from the full solve, by usable ratings: ``(from, weight)``. Measured on
-#: 10,000 readers withheld from training (bookrs/evaluation/coldstart.py,
-#: step 28): a blend beat either solve alone from three to ten ratings on
-#: every accuracy measure (liked P@10, 3 ratings: 0.125 of the ceiling
-#: against 0.110 rated-only; 5 ratings: 0.138 against 0.119 full); at one
-#: rating 0.75 matched the rated-only accuracy within about two standard
-#: errors and followed the reader's genre more (2.22x random against
-#: 1.85x); from twenty the full solve alone is as good as any blend.
-RATED_ONLY_WEIGHT = ((1, 0.75), (3, 0.5), (10, 0.25), (20, 0.0))
+#: from the full solve, by usable ratings: ``(from, weight)``.
+#:
+#: Chosen by bookrs/evaluation/coldstart.py on 10,000 readers withheld
+#: from training (the tuning half; P@10 from 1, 0.75, 0.5, 0.25, 0), and
+#: scored on another 10,000: 1.0 at one rating, 0.5 at 3, 5 and 10, 0.25
+#: at 20. Against the rated-only solve below five ratings and the full
+#: solve from five, liked P@10 rises 14% at 3 ratings, 16% at 5, 4% at 10,
+#: 1% at 20.
+#:
+#: One deliberate exception: at one rating 0.75, not 1.0. It costs about
+#: 0.002 P@10 (two standard errors) and lifts genre match from 1.85x a
+#: random list to 2.22x: a first rating should visibly move the list
+#: toward what the reader chose. Above 20 ratings nothing was measured;
+#: 0.25 carries on.
+RATED_ONLY_WEIGHT = ((1, 0.75), (3, 0.5), (20, 0.25))
 
 
 def rated_only_weight(n: int) -> float:

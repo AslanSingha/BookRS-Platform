@@ -115,10 +115,10 @@ tools/demo.sh list demo2
 **Expect:** the note *Based on your 5 ratings.*, and the list moves
 further toward the taste you chose.
 
-**Say:** from five ratings the whole-catalogue placement (full
-folding-in) weighs as much as the rated-books one; from twenty it is
-used alone. The mix was chosen by measuring it on 10,000 readers the
-model had never seen.
+**Say:** from three ratings the whole-catalogue placement (full
+folding-in) weighs as much as the rated-books one; from twenty it
+weighs three quarters. The mix was chosen on 10,000 readers the model
+had never seen and confirmed on 10,000 others.
 
 ## 4. Retraining (3 min)
 

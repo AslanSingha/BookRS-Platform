@@ -19,7 +19,7 @@ from bookrs.recommend.confidence import rating_confidence
 from bookrs.recommend.folding import (
     FULL_SOLVE_FROM, FactorSpace, place_reader, rated_only_weight, reader_scores,
 )
-from bookrs.recommend.personal import recommend, recommend_for_patron
+from bookrs.recommend.personal import load_space, recommend, recommend_for_patron
 from bookrs.recommend.ratings import build_rating_matrix
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -136,7 +136,7 @@ class TestPlaceReader:
 class TestReaderScores:
     def test_the_weights_on_the_rated_only_solve(self):
         got = [rated_only_weight(n) for n in (1, 2, 3, 9, 10, 19, 20, 500)]
-        assert got == [0.75, 0.75, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]
+        assert got == [0.75, 0.75, 0.5, 0.5, 0.5, 0.5, 0.25, 0.25]
 
     def test_no_usable_ratings_is_no_scores(self):
         assert reader_scores({}, _space()) == (None, "none")
@@ -147,11 +147,11 @@ class TestReaderScores:
         for n, want in ((1, "few"), (4, "few"), (5, "full"), (25, "full")):
             assert reader_scores({100 + j: 9.0 for j in range(n)}, s)[1] == want, n
 
-    def test_from_twenty_it_is_the_full_solve_alone(self):
+    def test_the_rated_only_solve_always_has_some_say(self):
         s = _space()
-        conf = {100 + j: float(3 + 2 * (j % 5)) for j in range(20)}
+        conf = {100 + j: float(3 + 2 * (j % 5)) for j in range(40)}
         x, _ = place_reader(conf, s)
-        assert reader_scores(conf, s)[0] == pytest.approx(s.factors @ x, rel=1e-5, abs=1e-5)
+        assert reader_scores(conf, s)[0] != pytest.approx(s.factors @ x, rel=1e-3)
 
     def test_it_is_the_blend_that_was_measured(self):
         """Same scores as the evaluation's mix of its two batch solves."""
@@ -159,7 +159,7 @@ class TestReaderScores:
         from bookrs.evaluation.thesis import blend
 
         s = _space()
-        for n in (1, 3, 7, 12):
+        for n in (1, 3, 7, 12, 25):
             conf = {100 + j: float(3 + 2 * (j % 5)) for j in range(n)}
             given = csr_matrix(
                 (np.array(list(conf.values()), dtype=np.float32),
@@ -277,8 +277,15 @@ class TestAgainstTheDatabase:
                          "VALUES (%s, 'newcomer', %s, 5)", (sid, w))
         conn.commit()
         recs, method = recommend_for_patron(conn, sid, "newcomer", limit=2)
-        assert method == "full"
-        assert {r.work_id for r in recs} == set(works[14:16])
+        assert method == "full" and not {r.work_id for r in recs} & set(works[8:14])
+        # The full solve, from the stored raw factors, finds the rest of the
+        # group. (The list mixes in the rated-only solve, which on eight
+        # factors and 24 works sits near the popular list, so the list
+        # itself is not a test of the factors.)
+        space = load_space(conn, sid)
+        x, _ = place_reader({w: 11.0 for w in works[8:14]}, space)
+        order = [int(space.work_ids[j]) for j in np.argsort(-(space.factors @ x))]
+        assert set([w for w in order if w not in works[8:14]][:2]) == set(works[14:16])
 
     def test_loans_remain_the_default_signal(self, conn):
         from bookrs.recommend.pipeline import factorise

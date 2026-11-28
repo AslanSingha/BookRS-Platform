@@ -21,16 +21,15 @@ none            the works most readers chose
 one or two      0.75 x a solve over the rated works only (close to
                 the popular list) + 0.25 x the full solve against the
                 whole catalogue (close to the reader's genre)
-three to nine   0.5 x each
-ten to 19       0.25 x rated-only + 0.75 x full
-twenty or more  the full solve alone
+three to 19     0.5 x each
+twenty or more  0.25 x rated-only + 0.75 x full
 ==============  =====================================================
 
-The weights are ``folding.RATED_ONLY_WEIGHT``; each solve's scores are
-rescaled to 0-1 before they are mixed. Measured on 10,000 readers the
-model was not trained on, the mix beat either solve alone from three to
-ten ratings, and at one rating followed the reader's genre more for the
-same accuracy.
+The weights are ``folding.RATED_ONLY_WEIGHT``, chosen on readers the
+model was not trained on and confirmed on others; each solve's scores
+are rescaled to 0-1 before they are mixed. The mix beat either solve
+alone from three ratings to twenty. At one rating the weight is set on
+purpose to follow the reader's genre more, for about the same accuracy.
 
 Content similarity is not blended in. Measured, the best weight for it
 was 0 to 0.1 at every stage and the gain at 0.1 was under a thousandth
@@ -93,8 +92,8 @@ def work_key(title: str, authors) -> str:
 METHODS = {
     "none": "most-rated works (no ratings yet)",
     "few": "placed from the rated works, mixed with the whole catalogue (fewer than five ratings)",
-    "full": "placed against the whole catalogue (five or more ratings; mixed with "
-            "the rated works below twenty)",
+    "full": "placed against the whole catalogue, mixed with the rated works "
+            "(five or more ratings)",
 }
 
 
