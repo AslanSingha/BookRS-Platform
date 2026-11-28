@@ -158,7 +158,8 @@ class TestTheWholeRun:
         assert coldstart.main(["--source-id", str(sid), "--factors", "16",
                                "--cold-readers", "200"]) == 0
         text = capsys.readouterr().out
-        for title in ("P@10, any held-out rating", "P@10, liked = 4 or 5",
+        for title in ("P@10, any held-out rating", "NDCG@10, liked = 4 or 5",
+                      "Recall@10, liked = 4 or 5",
                       "Leave one out: HR@10", "Genre match", "the platform's stages",
                       "rated-only 0.5 + full 0.5", "rated-only below 5, then full",
                       "rated-only weight chosen on tuning half",

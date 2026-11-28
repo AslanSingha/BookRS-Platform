@@ -58,12 +58,13 @@ The weight on the rated-only solve is also chosen per column on the
 tuning half, from 1, 0.75, 0.5, 0.25 and 0, by P@10 as alpha is; the
 report prints it beside the weight the platform uses.
 
-**Measures.** Beside the thesis's P@10, MRR and HR@10 (any held-out
-rating counts), the revised evaluation's (``revised.py``): P@10 with
-liked = rated 4 or 5, as a share of the best any model could reach;
-leave one out (one liked held-out book per reader); and genre match,
-the share of the top 10 in the genres of the books the reader has
-revealed so far, as a multiple of what a random list gets.
+**Measures.** The revised evaluation's main score (``revised.py``):
+NDCG@10 and Recall@10 on held-out books the reader liked (rated 4 or 5),
+per reader, Recall@10 being each reader's share of the best list they
+could get; leave one out (one liked held-out book per reader); and genre
+match, the share of the top 10 in the genres of the books the reader has
+revealed so far, as a multiple of what a random list gets. Beside them,
+the thesis's P@10, MRR and HR@10 (any held-out rating counts).
 
     docker compose run --rm recommend python -m bookrs.evaluation.coldstart --source-id 54
 """
@@ -330,15 +331,16 @@ def main(argv: list[str] | None = None) -> int:
     def get(d, k):
         return float(d.get(k, float("nan")))
 
+    out += table("NDCG@10, liked = 4 or 5 (the main score)",
+                 lambda m: get(m.heldout_liked, "ndcg10"))
+    out += table("Recall@10, liked = 4 or 5, per reader (1.0 = the best list each "
+                 "reader could get)", lambda m: get(m.heldout_liked, "trunc_r10"))
     out += table(f"P@10, any held-out rating (best possible "
                  f"{get(first.heldout_any, 'ceiling'):.4f})",
                  lambda m: get(m.heldout_any, "p10"))
     out += table("MRR, any held-out rating", lambda m: get(m.heldout_any, "mrr"))
     out += table("HR@10, any held-out rating (at least one found)",
                  lambda m: get(m.heldout_any, "hr10"))
-    out += table(f"P@10, liked = 4 or 5, as a share of the best possible "
-                 f"({get(first.heldout_liked, 'ceiling'):.4f})",
-                 lambda m: get(m.heldout_liked, "of_ceiling"))
     out += table("Leave one out: HR@10 (one liked held-out book in the top 10)",
                  lambda m: get(m.loo, "hr10"))
     if genre_names:

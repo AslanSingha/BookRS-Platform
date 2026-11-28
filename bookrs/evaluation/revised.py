@@ -1,37 +1,49 @@
-"""The revised offline evaluation: several questions, each with its limit.
+"""The revised offline evaluation, to the field's standard practice.
 
 The thesis's held-out protocol (``thesis.py``) asks one narrow question:
 did the model put the exact books a reader went on to rate into their
-top 10? It is strict in two ways that keep every score low:
+top 10? Reported as P@10 alone it is hard to read: a reader with two
+held-out books cannot score above 0.2, and a book the reader would love
+but never rated counts as wrong (even perfect knowledge of each
+generated reader's taste scores only 0.29 on it, ``synthetic.py``).
 
-* a book the reader would love but never rated counts as wrong; even
-  perfect knowledge of each generated reader's taste scores only 0.29
-  on it (``synthetic.py``);
-* a reader with two held-out books cannot score above 0.2 on P@10.
+So the same models are scored the way recommender-system research
+reports results:
 
-So the same model is scored here several ways, each answering a
-different question, and each score is shown beside its limit:
-
-1. **Held-out, liked = rated 4 or 5** (the main score), with the
-   ceiling every P@10 is capped by, the share of that ceiling reached,
-   truncated recall (hits over min(10, held-out)) and MAP@10.
-2. **Held-out, any rating**: the thesis's definition, for comparison.
+1. **Main score: NDCG@10 and Recall@10 on held-out books the reader
+   liked (4 or 5 stars)**, every list ranked against every book the
+   reader has not rated (no sampled candidates). Both are per reader:
+   Recall@K is hits over min(K, the reader's liked held-out books), so
+   1.0 is the best list each reader could get, whatever their history.
+   Also at K = 20, and NDCG@10 with graded relevance (5 stars above 4).
+   Each model is compared with ALS reader by reader: paired t-test,
+   Benjamini-Hochberg adjusted, with the effect size and how many readers
+   get a better list (``stats.py``).
+2. **Supporting measures** on the same lists: P@10 with its ceiling,
+   R@10, MAP@10, MRR, HR@10; and the thesis's own definition (any held-out
+   rating counts), for comparison with the thesis.
 3. **Leave one out**: one liked held-out book per reader, ranked against
    every book the reader has not rated, their other held-out books left
-   out. Not capped by how many books a reader has held out.
-4. **Genre match**: the share of the top 10 in the reader's own genres
+   out. HR@10 and NDCG@10, the standard pair.
+4. **Popular and less-known books**: Recall@10 separately on liked
+   held-out books among the most-rated fifth of the catalogue (the head)
+   and the rest (the tail).
+5. **Genre match**: the share of the top 10 in the reader's own genres
    (those making up 20% or more of their training books), against what
-   a random list would get. Fair to the content side, which the held-out
-   protocol is not.
-5. **Beyond accuracy**: how much of the catalogue gets recommended at
-   all, how much from outside the most-rated books, novelty, and
-   diversity within a list.
-6. **Similar books**: for a sample of books, the share of their ten most
+   a random list would get.
+6. **Beyond accuracy**: catalogue coverage, share outside the head,
+   novelty, diversity within a list, and the Gini coefficient of how
+   often each book is recommended (0 = all equally, 1 = one book only).
+7. **Similar books**: for a sample of books, the share of their ten most
    similar that share their genre, by meaning, by ALS, and by the blend
-   the API uses (0.7 meaning + 0.3 ALS over the 50 closest by meaning).
+   the API uses (0.7 meaning + 0.3 ALS over the 50 closest by meaning),
+   beside lighter weights on meaning (0.5, 0.3).
 
-Methods: the most-rated books, content (the thesis's reader profile: the
-mean vector of the books they rated), ALS, and the thesis's hybrid.
+Models: the most-rated books, content (the thesis's reader profile: the
+mean vector of the books they rated), two strong simple baselines,
+item-KNN and EASE^R (``baselines.py``; tuned on a validation split of
+the training ratings, and run only where a books-by-books matrix fits),
+ALS with the thesis's settings, and the thesis's hybrid.
 
 It runs on the 2,000-book slice (``--slice koha_biblios.tsv``, the
 population the thesis and the report used) or on everything the library
@@ -57,6 +69,8 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from bookrs.evaluation import baselines
+from bookrs.evaluation.stats import benjamini_hochberg, paired
 from bookrs.evaluation.thesis import (
     CONFIDENCE, blend, content_scores, fit, load, load_embeddings, restrict,
     slice_works, split,
@@ -65,45 +79,70 @@ from bookrs.evaluation.thesis import (
 log = logging.getLogger("bookrs.evaluation")
 
 K = 10
+K20 = 20
 DEEP = 50
 #: A genre is one of the reader's own when it makes up at least this
 #: share of the books they rated in training (and the most frequent
 #: always is).
 GENRE_SHARE = 0.2
-#: The head: the most-rated tenth of the catalogue.
-HEAD_SHARE = 0.10
+#: The head: the most-rated fifth of the catalogue (the usual short-head
+#: cut in long-tail evaluation).
+HEAD_SHARE = 0.20
+#: Graded relevance for liked books: gain 2^g - 1 with g = 1 for 4 stars
+#: and 2 for 5 stars.
+GAIN = {4: 1, 5: 3}
+#: Readers the baselines are tuned on (validation split).
+VALIDATION_READERS = 5_000
 
-_DISCOUNT = 1.0 / np.log2(np.arange(2, K + 2))
+_DISCOUNT = 1.0 / np.log2(np.arange(2, K20 + 2))
 _IDEAL = np.concatenate(([0.0], np.cumsum(_DISCOUNT)))
 
 
 # -- per-reader arithmetic, on small arrays ---------------------------------
 
-def heldout(top: np.ndarray, rel: np.ndarray) -> dict[str, np.ndarray]:
+def heldout(top: np.ndarray, rel: np.ndarray,
+            gain: np.ndarray | None = None) -> dict[str, np.ndarray]:
     """Per-reader scores of ranked lists against held-out books.
 
-    ``top``: (n, >=K) work indices, best first. ``rel``: (n, works) bool.
-    Readers with no relevant book are left out (they are counted by the
-    caller). Returns arrays of equal length, one entry per reader kept.
+    ``top``: (n, >=K) work indices, best first (K20 columns for the @20
+    scores). ``rel``: (n, works) bool. ``gain``: (n, works), the graded
+    gain of each relevant book, for graded NDCG@10. Readers with no
+    relevant book are left out (they are counted by the caller). Returns
+    arrays of equal length, one entry per reader kept.
     """
     n_rel = rel.sum(axis=1)
     keep = n_rel > 0
     top, rel, n_rel = top[keep], rel[keep], n_rel[keep]
-    hit = np.take_along_axis(rel, top[:, :K], axis=1)
-    got = hit.sum(axis=1)
-    cap = np.minimum(n_rel, K)
+    width = min(K20, top.shape[1])
+    hit20 = np.take_along_axis(rel, top[:, :width], axis=1)
+    hit = hit20[:, :K]
+    got, got20 = hit.sum(axis=1), hit20.sum(axis=1)
+    cap, cap20 = np.minimum(n_rel, K), np.minimum(n_rel, K20)
     precision_at = np.cumsum(hit, axis=1) / np.arange(1, K + 1)
     first = np.where(hit.any(axis=1), hit.argmax(axis=1) + 1, 0)
-    return {
+    out = {
         "p10": got / K,
         "ceiling": cap / K,
         "r10": got / n_rel,
         "trunc_r10": got / cap,
+        "trunc_r20": got20 / cap20,
         "map10": (precision_at * hit).sum(axis=1) / cap,
         "mrr": np.divide(1.0, first, out=np.zeros(len(got)), where=first > 0),
-        "ndcg10": (hit * _DISCOUNT).sum(axis=1) / _IDEAL[cap],
+        "ndcg10": (hit * _DISCOUNT[:K]).sum(axis=1) / _IDEAL[cap],
+        "ndcg20": (hit20 * _DISCOUNT[:width]).sum(axis=1) / _IDEAL[cap20],
         "hr10": (got > 0).astype(float),
     }
+    if gain is not None:
+        gain = gain[keep].astype(np.float64)
+        g = np.take_along_axis(gain, top[:, :K], axis=1)
+        k = min(K, gain.shape[1])
+        largest = (np.partition(gain, gain.shape[1] - k, axis=1)[:, -k:]
+                   if k < gain.shape[1] else gain)
+        best = -np.sort(-largest, axis=1)[:, :k]
+        ideal = (best * _DISCOUNT[:k]).sum(axis=1)
+        out["gndcg10"] = np.divide((g * _DISCOUNT[:K]).sum(axis=1), ideal,
+                                   out=np.zeros(len(got)), where=ideal > 0)
+    return out
 
 
 def loo_rank(scores: np.ndarray, target: np.ndarray, exclude: np.ndarray) -> np.ndarray:
@@ -165,7 +204,11 @@ def beyond(top10: np.ndarray, popularity: np.ndarray, n_readers: int,
     head[np.argsort(-popularity, kind="stable")[:max(1, int(HEAD_SHARE * n_works))]] = True
     flat = top10.ravel()
     p = np.maximum(popularity[flat], 1) / max(n_readers, 1)
+    shown = np.sort(np.bincount(flat, minlength=n_works).astype(np.float64))
+    gini = (float(2.0 * (np.arange(1, n_works + 1) * shown).sum() / (n_works * shown.sum())
+                  - (n_works + 1) / n_works) if shown.sum() else float("nan"))
     out = {
+        "gini": gini,
         "coverage": len(np.unique(flat)) / n_works,
         "outside_head": float((~head[flat]).mean()),
         "mean_ratings": float(popularity[flat].mean()),
@@ -230,8 +273,13 @@ class Method:
     heldout_liked: dict = field(default_factory=dict)
     heldout_any: dict = field(default_factory=dict)
     loo: dict = field(default_factory=dict)
+    head_tail: dict = field(default_factory=dict)
     genre: dict = field(default_factory=dict)
     beyond: dict = field(default_factory=dict)
+
+
+#: Per-reader values kept for the paired comparisons (not written out).
+PAIRED_METRICS = ("ndcg10", "trunc_r10")
 
 
 def _summary(cols: dict[str, list]) -> dict:
@@ -243,16 +291,24 @@ def _summary(cols: dict[str, list]) -> dict:
     for k, v in c.items():
         out[k] = float(v.mean())
     out["p10_se"] = float(c["p10"].std(ddof=1) / np.sqrt(n)) if n > 1 else 0.0
-    out["of_ceiling"] = out["p10"] / out["ceiling"] if out["ceiling"] else float("nan")
+    for k in PAIRED_METRICS:
+        out[f"{k}_ci95"] = (float(1.96 * c[k].std(ddof=1) / np.sqrt(n)) if n > 1 else 0.0)
     return out
 
 
 def score_method(name, score_rows, readers, seen, liked, anyheld, target,
-                 chunk) -> tuple[Method, np.ndarray]:
+                 chunk, head: np.ndarray | None = None) -> tuple[Method, np.ndarray]:
     """Rank once per reader; every held-out score and the leave-one-out
-    rank come from that one ranking. Returns the method and the top 10s."""
+    rank come from that one ranking. Returns the method and the top 10s.
+
+    ``liked`` may hold graded gains (``GAIN``) rather than ones; any
+    value above 0 is relevant. ``head``: (works,) bool, the most-rated
+    books, for Recall@10 on the head and the tail separately. The
+    per-reader main scores are kept on the method as ``per_reader``.
+    """
     liked_cols: dict[str, list] = {}
     any_cols: dict[str, list] = {}
+    split_cols: dict[str, list] = {"head": [], "tail": []}
     ranks, top10s = [], []
     for at in range(0, len(readers), chunk):
         who = readers[at:at + chunk]
@@ -260,9 +316,15 @@ def score_method(name, score_rows, readers, seen, liked, anyheld, target,
         scores[seen[who].toarray() > 0] = -np.inf
         top = _top(scores, min(DEEP, scores.shape[1]))
         top10s.append(top[:, :K])
-        for rel_m, cols in ((liked, liked_cols), (anyheld, any_cols)):
-            for k, v in heldout(top, rel_m[who].toarray() > 0).items():
-                cols.setdefault(k, []).append(v)
+        gain = liked[who].toarray().astype(np.float32)
+        rel = gain > 0
+        for k, v in heldout(top, rel, gain).items():
+            liked_cols.setdefault(k, []).append(v)
+        for k, v in heldout(top, anyheld[who].toarray() > 0).items():
+            any_cols.setdefault(k, []).append(v)
+        if head is not None:
+            split_cols["head"].append(heldout(top, rel & head[None, :])["trunc_r10"])
+            split_cols["tail"].append(heldout(top, rel & ~head[None, :])["trunc_r10"])
         exclude = anyheld[who].toarray() > 0
         t = target[who]
         exclude[np.arange(len(who))[t >= 0], t[t >= 0]] = False
@@ -276,6 +338,13 @@ def score_method(name, score_rows, readers, seen, liked, anyheld, target,
                    mrr=float((1.0 / (rank + 1)).mean()),
                    median_rank=float(np.median(rank) + 1))
     m = Method(name, _summary(liked_cols), _summary(any_cols), loo)
+    if head is not None:
+        for part, v in split_cols.items():
+            v = np.concatenate(v)
+            m.head_tail[part] = {"readers": int(len(v)),
+                                 "r10": float(v.mean()) if len(v) else float("nan")}
+    m.per_reader = {k: np.concatenate(liked_cols[k]) for k in PAIRED_METRICS
+                    if liked_cols.get(k)}
     return m, np.concatenate(top10s)
 
 
@@ -320,24 +389,67 @@ def _f(x, w=8, p=4):
     return f"{x:>{w}.{p}f}" if isinstance(x, float) and np.isfinite(x) else f"{'-':>{w}}"
 
 
+def _signed(x, w=11, p=4):
+    return f"{x:>+{w}.{p}f}" if isinstance(x, float) and np.isfinite(x) else f"{'-':>{w}}"
+
+
+def _p(x, w=10):
+    if not (isinstance(x, float) and np.isfinite(x)):
+        return f"{'-':>{w}}"
+    return f"{'<0.0001':>{w}}" if x < 1e-4 else f"{x:>{w}.4f}"
+
+
+METRIC_NAMES = {"ndcg10": "NDCG@10", "trunc_r10": "Recall@10"}
+
+
 def report(header: list[str], methods: list[Method], similar: dict | None,
-           genre_names: list[str]) -> str:
+           genre_names: list[str], comparisons: list[dict] | None = None,
+           tuning: dict | None = None, skipped: str | None = None) -> str:
     out = header + [""]
+    out += ["1. Main score: held-out books the reader liked (4 or 5 stars), every list "
+            "ranked against every book the reader has not rated",
+            f"{'':30}{'readers':>9}{'NDCG@10':>9}{'±95%':>8}{'Recall@10':>11}{'±95%':>8}"
+            f"{'NDCG@20':>9}{'Recall@20':>11}{'graded NDCG@10':>16}"]
+    for m in methods:
+        s = m.heldout_liked
+        if s.get("readers"):
+            out.append(f"  {m.name:28}{s['readers']:>9,}{_f(s['ndcg10'], 9)}"
+                       f"{_f(s['ndcg10_ci95'])}{_f(s['trunc_r10'], 11)}{_f(s['trunc_r10_ci95'])}"
+                       f"{_f(s['ndcg20'], 9)}{_f(s['trunc_r20'], 11)}"
+                       f"{_f(s.get('gndcg10', float('nan')), 16)}")
+    if skipped:
+        out.append(f"  ({skipped})")
+    if comparisons:
+        out += ["",
+                f"  Each model against ALS, reader by reader ({len(comparisons)} comparisons; "
+                "paired t-test, p adjusted by Benjamini-Hochberg;",
+                "  d = mean difference / its standard deviation; better/same/worse = share of "
+                "readers whose list scores higher, equal, lower than ALS's)",
+                f"  {'':28}{'':10}{'difference':>11}{'95% CI':>10}{'p (adj.)':>10}{'d':>7}"
+                f"{'better':>8}{'same':>7}{'worse':>7}"]
+        for c in comparisons:
+            out.append(f"  {c['model']:28}{METRIC_NAMES[c['metric']]:10}"
+                       f"{_signed(c['difference'])}{'±' + format(c['ci95'], '.4f'):>10}"
+                       f"{_p(c['p_adjusted'])}{c['d']:>+7.2f}{c['better']:>8.1%}"
+                       f"{c['same']:>7.1%}{c['worse']:>7.1%}")
+    out.append("")
+
     for title, attr in (
-            ("1. Held-out books, liked = rated 4 or 5 (the main score)", "heldout_liked"),
-            ("2. Held-out books, any rating (the thesis's definition)", "heldout_any")):
+            ("2. Supporting measures on the same lists, liked books", "heldout_liked"),
+            ("   Any held-out rating counts (the thesis's definition, for comparison)",
+             "heldout_any")):
         out += [title,
-                f"{'':30}{'readers':>9}{'P@10':>8}{'±':>8}{'ceiling':>9}{'of ceil.':>9}"
-                f"{'R@10':>8}{'trunc R':>8}{'MAP@10':>8}{'MRR':>8}{'NDCG@10':>8}{'HR@10':>8}"]
+                f"{'':30}{'readers':>9}{'P@10':>8}{'±':>8}{'ceiling':>9}{'R@10':>8}"
+                f"{'Recall@10':>10}{'MAP@10':>8}{'MRR':>8}{'NDCG@10':>8}{'HR@10':>8}"]
         for m in methods:
             s = getattr(m, attr)
             if not s.get("readers"):
                 continue
             out.append(f"  {m.name:28}{s['readers']:>9,}{_f(s['p10'])}{_f(s['p10_se'])}"
-                       f"{_f(s['ceiling'], 9)}{_f(s['of_ceiling'], 9, 3)}{_f(s['r10'])}"
-                       f"{_f(s['trunc_r10'])}{_f(s['map10'])}{_f(s['mrr'])}"
-                       f"{_f(s['ndcg10'])}{_f(s['hr10'])}")
+                       f"{_f(s['ceiling'], 9)}{_f(s['r10'])}{_f(s['trunc_r10'], 10)}"
+                       f"{_f(s['map10'])}{_f(s['mrr'])}{_f(s['ndcg10'])}{_f(s['hr10'])}")
         out.append("")
+
     out += ["3. Leave one out: one liked held-out book per reader, against every book "
             "they have not rated",
             f"{'':30}{'readers':>9}{'HR@10':>8}{'NDCG@10':>8}{'MRR':>8}{'median rank':>12}"]
@@ -347,8 +459,19 @@ def report(header: list[str], methods: list[Method], similar: dict | None,
             out.append(f"  {m.name:28}{s['readers']:>9,}{_f(s['hr10'])}{_f(s['ndcg10'])}"
                        f"{_f(s['mrr'])}{s['median_rank']:>12,.0f}")
     out.append("")
+
+    out += [f"4. Popular and less-known books: Recall@10 on liked held-out books in the "
+            f"most-rated {HEAD_SHARE:.0%} of the catalogue (head) and the rest (tail)",
+            f"{'':30}{'head readers':>13}{'head':>8}{'tail readers':>13}{'tail':>8}"]
+    for m in methods:
+        h, t = m.head_tail.get("head"), m.head_tail.get("tail")
+        if h and t:
+            out.append(f"  {m.name:28}{h['readers']:>13,}{_f(h['r10'])}"
+                       f"{t['readers']:>13,}{_f(t['r10'])}")
+    out.append("")
+
     if genre_names:
-        out += [f"4. Genre match: share of the top 10 in the reader's own genres "
+        out += [f"5. Genre match: share of the top 10 in the reader's own genres "
                 f"({len(genre_names)} genres)",
                 f"{'':30}{'readers':>9}{'match':>8}{'random':>8}{'lift':>8}"]
         for m in methods:
@@ -358,40 +481,120 @@ def report(header: list[str], methods: list[Method], similar: dict | None,
                            f"{_f(g['random'])}{_f(g['match'] / g['random'], 8, 2)}")
         out.append("")
     else:
-        out += ["4. Genre match: skipped, no genre recorded for these books (Koha's "
+        out += ["5. Genre match: skipped, no genre recorded for these books (Koha's "
                 "items.ccode, read by a full catalogue read)", ""]
-    out += ["5. Beyond accuracy (each reader's top 10)",
-            f"{'':30}{'coverage':>9}{'outside head':>13}{'mean ratings':>13}"
+
+    out += ["6. Beyond accuracy (each reader's top 10)",
+            f"{'':30}{'coverage':>9}{'outside head':>13}{'Gini':>7}{'mean ratings':>13}"
             f"{'novelty':>9}{'diversity':>10}{'genres/list':>12}"]
     for m in methods:
         b = m.beyond
         if b:
             out.append(f"  {m.name:28}{_f(b['coverage'], 9)}{_f(b['outside_head'], 13)}"
-                       f"{b['mean_ratings']:>13,.0f}{_f(b['novelty'], 9, 2)}"
-                       f"{_f(b.get('diversity', float('nan')), 10)}"
+                       f"{_f(b['gini'], 7, 3)}{b['mean_ratings']:>13,.0f}"
+                       f"{_f(b['novelty'], 9, 2)}{_f(b.get('diversity', float('nan')), 10)}"
                        f"{_f(b['genres_per_list'], 12, 2)}")
     out.append("")
+
     if similar:
         books = next(iter(similar.values()))["books"]
-        out += [f"6. Similar books: share of the 10 most similar sharing the book's genre "
+        out += [f"7. Similar books: share of the 10 most similar sharing the book's genre "
                 f"({books:,} books)",
                 f"{'':44}{'agreement':>10}{'random':>8}{'lift':>8}"]
         for name, s in similar.items():
             out.append(f"  {name:42}{_f(s['agreement10'], 10)}{_f(s['random'])}"
                        f"{_f(s['agreement10'] / s['random'], 8, 2)}")
         out.append("")
+
+    if tuning:
+        out += ["8. Baseline tuning: NDCG@10 on liked books in a validation split of the "
+                "training ratings (the test ratings play no part)"]
+        for name, t in tuning.items():
+            tried = "  ".join(f"{v:g}: {sc:.4f}" for v, sc in t["tried"])
+            edge = " (still the largest tried)" if t.get("at_edge") else ""
+            out.append(f"  {name:12}{t['param']} chosen {t['chosen']:g}{edge}.   {tried}")
+        out.append("  ALS keeps the thesis's settings, validated the same way by "
+                   "bookrs.evaluation.tuning.")
+        out.append("")
+
     out += [
         "Reading it:",
-        "  ceiling  the best P@10 any model could reach: a reader with 2 held-out books cannot",
-        "           pass 0.2. 'of ceil.' is P@10 as a share of it.",
-        "  trunc R  hits / min(10, held-out books): 1.0 is a perfect top 10 for every reader.",
-        "  random   what a list drawn at random from the catalogue would get.",
-        "  head     the most-rated tenth of the catalogue; 'outside head' is the share of",
-        "           recommendations from the other nine tenths.",
-        "  novelty  mean -log2(share of readers who rated the book): higher is less obvious.",
-        "  diversity  mean 1 - cosine similarity of the texts of two books in one list.",
+        "  Recall@K  per reader: hits / min(K, the reader's liked held-out books). 1.0 is the",
+        "            best list that reader could get; the mean is each reader's share of their",
+        "            own best, averaged.",
+        "  NDCG@K    per reader, against that reader's ideal list. graded: 5 stars count 3, 4",
+        "            stars count 1 (gain 2^g - 1).",
+        "  ceiling   the best P@10 any model could reach: a reader with 2 held-out books cannot",
+        "            pass 0.2.",
+        "  random    what a list drawn at random from the catalogue would get.",
+        "  head      the most-rated fifth of the catalogue; 'outside head' is the share of",
+        "            recommendations from the rest.",
+        "  Gini      how unequally recommendations are spread over the catalogue.",
+        "  novelty   mean -log2(share of readers who rated the book): higher is less obvious.",
+        "  diversity mean 1 - cosine similarity of the texts of two books in one list.",
     ]
     return "\n".join(out)
+
+
+def compare(methods: list[Method], reference: str = "ALS") -> list[dict]:
+    """Every other model against the reference, reader by reader."""
+    ref = next((m for m in methods if m.name == reference), None)
+    if ref is None:
+        return []
+    rows = []
+    for m in methods:
+        if m is ref:
+            continue
+        for k in PAIRED_METRICS:
+            a, b = m.per_reader.get(k), ref.per_reader.get(k)
+            if a is None or b is None or len(a) != len(b):
+                continue
+            rows.append({"model": m.name, "metric": k, **paired(a, b)})
+    for row, adj in zip(rows, benjamini_hochberg([r["p"] for r in rows])):
+        row["p_adjusted"] = adj
+    return rows
+
+
+def _baselines(data, tr, n_readers, n_works, readers, seed, rng, chunk):
+    """Tune each baseline on a validation split of the training ratings
+    and return {name: (chosen value, item-to-item matrix)} and the tuning
+    record. Skipped (with the reason) when the catalogue is too large."""
+    if n_works > baselines.MAX_BOOKS:
+        return {}, {}, (f"item-KNN and EASE^R not run: they need a {n_works:,} x "
+                        f"{n_works:,} matrix; they are run on up to "
+                        f"{baselines.MAX_BOOKS:,} books")
+    shape = (n_readers, n_works)
+    u, i, r = data.u[tr], data.i[tr], data.r[tr]
+    vheld = split(u, n_readers, 0.2, seed + 1)
+    val_train = csr_matrix((np.ones((~vheld).sum(), dtype=np.float32),
+                            (u[~vheld], i[~vheld])), shape=shape)
+    vl = vheld & (r >= 4)
+    val_liked = csr_matrix((np.ones(vl.sum(), dtype=np.int8), (u[vl], i[vl])), shape=shape)
+    who_val = (readers if len(readers) <= VALIDATION_READERS
+               else np.sort(rng.choice(readers, size=VALIDATION_READERS, replace=False)))
+
+    def val_score(M):
+        vals = []
+        for at in range(0, len(who_val), chunk):
+            who = who_val[at:at + chunk]
+            x = val_train[who]
+            s = np.asarray(x @ M, dtype=np.float32)
+            s[x.toarray() > 0] = -np.inf
+            top = _top(s, min(K, s.shape[1]))
+            vals.append(heldout(top, val_liked[who].toarray() > 0)["ndcg10"])
+        v = np.concatenate(vals)
+        return v.mean() if len(v) else 0.0
+
+    train_binary = csr_matrix((np.ones(tr.sum(), dtype=np.float32), (u, i)), shape=shape)
+    train_binary.data[:] = 1.0
+    built, record = {}, {}
+    for name, (_, _, param) in baselines.BUILDERS.items():
+        t = time.monotonic()
+        chosen, tried, edge = baselines.tune(name, val_train, val_score)
+        built[name] = (chosen, baselines.build(name, train_binary, chosen))
+        record[name] = {"param": param, "chosen": chosen, "tried": tried, "at_edge": edge}
+        log.info("%s tuned (%s %g) in %.0fs", name, param, chosen, time.monotonic() - t)
+    return built, record, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -404,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Readers scored, drawn at random with the seed (0: all).")
     ap.add_argument("--similar-books", type=int, default=2_000,
                     help="Books sampled for the similar-books check (0: skip).")
+    ap.add_argument("--no-baselines", action="store_true",
+                    help="Skip item-KNN and EASE^R.")
     ap.add_argument("--factors", type=int, default=128)
     ap.add_argument("--regularization", type=float, default=0.1)
     ap.add_argument("--iterations", type=int, default=10)
@@ -440,8 +645,8 @@ def main(argv: list[str] | None = None) -> int:
     anyheld = csr_matrix((np.ones(held.sum(), dtype=np.int8),
                           (data.u[held], data.i[held])), shape=shape)
     liked_mask = held & (data.r >= 4)
-    liked = csr_matrix((np.ones(liked_mask.sum(), dtype=np.int8),
-                        (data.u[liked_mask], data.i[liked_mask])), shape=shape)
+    gains = np.where(data.r[liked_mask] >= 5, GAIN[5], GAIN[4]).astype(np.int8)
+    liked = csr_matrix((gains, (data.u[liked_mask], data.i[liked_mask])), shape=shape)
 
     t1 = time.monotonic()
     readers_f, works_f = fit(train, a.factors, a.regularization, a.iterations, a.seed)
@@ -460,17 +665,26 @@ def main(argv: list[str] | None = None) -> int:
 
     seen = (train > 0).astype(np.int8).tocsr()
     popularity = np.asarray(seen.sum(axis=0)).ravel().astype(np.float32)
+    head = np.zeros(n_works, dtype=bool)
+    head[np.argsort(-popularity, kind="stable")[:max(1, int(HEAD_SHARE * n_works))]] = True
     train_binary = seen.astype(np.float32)
     n_train = np.asarray(train_binary.sum(axis=1)).ravel()
     chunk = int(max(16, min(4096, 50_000_000 // max(n_works, 1))))
 
-    methods_rows = [
-        ("most-rated books", lambda who: np.tile(popularity, (len(who), 1))),
-        ("ALS", lambda who: readers_f[who] @ works_f.T),
-    ]
+    built, tuning, skipped = ({}, {}, "item-KNN and EASE^R skipped (--no-baselines)") \
+        if a.no_baselines else _baselines(data, tr, n_readers, n_works, readers,
+                                          a.seed, rng, chunk)
+
+    methods_rows = [("most-rated books", lambda who: np.tile(popularity, (len(who), 1)))]
     if n_vectors:
-        methods_rows.insert(1, ("content (SBERT profile)",
-                                lambda who: content_scores(train_binary, n_train, vectors, who)))
+        methods_rows.append(("content (SBERT profile)",
+                             lambda who: content_scores(train_binary, n_train, vectors, who)))
+    for name, (value, M) in built.items():
+        param = tuning[name]["param"]
+        methods_rows.append((f"{name}, {param} {value:g}",
+                             lambda who, M=M: np.asarray(train_binary[who] @ M)))
+    methods_rows.append(("ALS", lambda who: readers_f[who] @ works_f.T))
+    if n_vectors:
         methods_rows.append((f"hybrid, alpha {a.alpha:g}",
                              lambda who: blend(a.alpha,
                                                content_scores(train_binary, n_train, vectors, who),
@@ -486,13 +700,15 @@ def main(argv: list[str] | None = None) -> int:
     methods = []
     for name, rows in methods_rows:
         t = time.monotonic()
-        m, top10 = score_method(name, rows, readers, seen, liked, anyheld, target, chunk)
+        m, top10 = score_method(name, rows, readers, seen, liked, anyheld, target, chunk,
+                                head=head)
         if genre_names:
             match, expected, n = genre_match(top10, own, genre, share)
             m.genre = {"readers": n, "match": match, "random": expected}
         m.beyond = beyond(top10, popularity, n_readers, genre, unit_vectors)
         methods.append(m)
         log.info("%s scored in %.0fs", name, time.monotonic() - t)
+    comparisons = compare(methods)
 
     similar = None
     if a.similar_books and n_vectors and genre_names:
@@ -505,18 +721,22 @@ def main(argv: list[str] | None = None) -> int:
     header = [
         f"Revised evaluation. Source {a.source_id}, {scope}: {data.n:,} ratings, "
         f"{n_readers:,} readers, {n_works:,} books with ratings.",
-        f"{len(readers):,} readers scored (seed {a.seed}). ALS k={a.factors}, "
-        f"lambda={a.regularization:g}, {a.iterations} iterations, c = {a.confidence}. "
-        f"Content vectors for {n_vectors:,} books; a genre for {int(known.sum()):,}.",
+        f"{len(readers):,} readers scored (seed {a.seed}); 80/20 split per reader. ALS "
+        f"k={a.factors}, lambda={a.regularization:g}, {a.iterations} iterations, "
+        f"c = {a.confidence}. Content vectors for {n_vectors:,} books; a genre for "
+        f"{int(known.sum()):,}.",
     ]
-    print(report(header, methods, similar, genre_names), flush=True)
+    print(report(header, methods, similar, genre_names, comparisons, tuning, skipped),
+          flush=True)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump({"source_id": a.source_id, "slice": bool(a.slice),
                        "ratings": data.n, "readers": n_readers, "books": n_works,
                        "scored_readers": len(readers), "seed": a.seed,
-                       "methods": [asdict(m) for m in methods], "similar": similar},
-                      fh, indent=2)
+                       "methods": [asdict(m) for m in methods],
+                       "comparisons": comparisons, "tuning": tuning,
+                       "baselines_skipped": skipped, "similar": similar},
+                      fh, indent=2, default=float)
     return 0
 
 

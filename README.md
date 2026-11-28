@@ -131,20 +131,30 @@ Measured on the 2,000-book slice read from Koha (446,664 readers):
 
 The held-out protocol is strict: a book the reader would love but never
 rated counts as wrong, so even perfect knowledge of every reader's taste
-scores only 0.29 on it. `bookrs.evaluation.revised` therefore scores the
-same model several ways, each beside its limit:
+scores only 0.29 on it. `bookrs.evaluation.revised` therefore reports
+the way recommender-system research does:
 
-1. held-out books, liked = rated 4 or 5 (the main score), with the
-   ceiling P@10 is capped by, truncated recall and MAP@10;
-2. held-out books, any rating (the thesis's definition);
-3. leave one out: one liked book per reader, not capped by how many a
-   reader has held out;
-4. genre match: the share of the top 10 in the reader's own genres,
+1. main score: NDCG@10 and Recall@10 on held-out books the reader liked
+   (4 or 5 stars), per reader, every list ranked against the whole
+   catalogue; also at 20 and with graded relevance. Each model is
+   compared with ALS reader by reader (paired t-test, Benjamini-Hochberg
+   adjusted, effect size, share of readers better off);
+2. supporting measures: P@10 with its ceiling, R@10, MAP@10, MRR, HR@10,
+   and the thesis's definition (any held-out rating);
+3. leave one out: one liked book per reader, HR@10 and NDCG@10;
+4. Recall@10 on the most-rated fifth of the catalogue and on the rest;
+5. genre match: the share of the top 10 in the reader's own genres,
    against a random list;
-5. beyond accuracy: catalogue coverage, recommendations outside the
-   most-rated tenth, novelty, diversity within a list;
-6. similar books: the share of a book's ten most similar that share its
-   genre, by meaning, by ALS and by the API's blend.
+6. beyond accuracy: coverage, recommendations outside the most-rated
+   fifth, the Gini of exposure, novelty, diversity within a list;
+7. similar books: the share of a book's ten most similar that share its
+   genre, by meaning, by ALS and by the API's blends.
+
+Besides the most-rated list, content and the hybrid, ALS is measured
+against two strong simple baselines, item-KNN and EASE^R
+(`bookrs/evaluation/baselines.py`), tuned on a validation split of the
+training ratings. They need a books-by-books matrix, so they run on the
+slice, not on the full catalogue.
 
 It runs on the thesis's slice or on everything the library holds:
 
