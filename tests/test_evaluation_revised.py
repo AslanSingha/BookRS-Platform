@@ -199,3 +199,5 @@ def test_the_whole_run(library, tmp_path, capsys, monkeypatch):
     assert pop["beyond"]["coverage"] < als["beyond"]["coverage"]
     s = result["similar"]
     assert s["meaning"]["agreement10"] > 0.9 > 2 * s["meaning"]["random"]
+    assert {"blend 0.7 meaning + 0.3 ALS (the API's)", "blend 0.5 meaning + 0.5 ALS",
+            "blend 0.3 meaning + 0.7 ALS"} <= set(s)

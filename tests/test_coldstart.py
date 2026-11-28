@@ -159,7 +159,8 @@ class TestTheWholeRun:
                                "--cold-readers", "200"]) == 0
         text = capsys.readouterr().out
         for title in ("P@10, any held-out rating", "P@10, liked = 4 or 5",
-                      "Leave one out: HR@10", "Genre match", "the platform's stages"):
+                      "Leave one out: HR@10", "Genre match", "the platform's stages",
+                      "rated-only 0.5 + full 0.5"):
             assert title in text, title
         genre_rows = text.split("Genre match")[1].split("\n")
         platform = next(r for r in genre_rows if "the platform's stages" in r)

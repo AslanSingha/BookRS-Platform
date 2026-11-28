@@ -43,6 +43,11 @@ because they have none.
 * *The platform's stages* -- what the OPAC serves
   (``bookrs/recommend/personal.py``): below five ratings the rated-only
   solve, with the ratings' real confidences; from five, the full solve.
+* *Rated-only + full* -- the two solves blended, ``b * rated-only +
+  (1 - b) * full`` after rescaling each to 0-1 per reader, for b = 0.75,
+  0.5, 0.25. Below five ratings the rated-only solve is the more accurate
+  and the full solve keeps closer to the reader's genre; these rows ask
+  whether a blend keeps some of both.
 * *Best blend* -- alpha chosen per column on half the cold readers and
   scored, like every other row, on the other half.
 
@@ -244,8 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         x_full = fold_in(given[rows], book_f, a.regularization, gram)
         # The platform: the rated-only solve with real confidences below
         # five ratings, the full solve from five.
-        x_platform = (x_full if n >= 5 else
-                      fold_in(given[rows], book_f, a.regularization, None))
+        x_rated = fold_in(given[rows], book_f, a.regularization, None)
+        x_platform = x_full if n >= 5 else x_rated
 
         def content(who):
             return content_scores(binary, count, vectors, who)
@@ -277,6 +282,10 @@ def main(argv: list[str] | None = None) -> int:
                 ("folding-in, full", folded(x_full)),
                 ("the thesis's stages", mix(thesis_stage_alpha(n), folded(x_thesis))),
                 ("the platform's stages", folded(x_platform)),
+                *((f"rated-only {b:g} + full {1 - b:g}",
+                   (lambda b: lambda who: blend(b, folded(x_rated)(who),
+                                                folded(x_full)(who)))(b))
+                  for b in (0.75, 0.5, 0.25)),
                 ("best blend, content + full folding-in", mix(best, folded(x_full)))):
             m, top10 = score_method(name, rows_fn, scored, given, liked, target, loo, chunk)
             if genre_names:

@@ -279,11 +279,21 @@ def score_method(name, score_rows, readers, seen, liked, anyheld, target,
     return m, np.concatenate(top10s)
 
 
-def similar_books(sample, unit_vectors, unit_factors, genre, chunk=256) -> dict[str, dict]:
-    """Genre agreement of the ten most similar books, three ways."""
+#: The API's weight on meaning for similar books (bookrs/api/queries.py,
+#: BOOKRS_WEIGHT_CONTENT), and lighter ones to compare it with.
+SIMILAR_WEIGHTS = (0.7, 0.5, 0.3)
+
+
+def similar_books(sample, unit_vectors, unit_factors, genre, chunk=256,
+                  weights=SIMILAR_WEIGHTS) -> dict[str, dict]:
+    """Genre agreement of the ten most similar books: by meaning, by ALS,
+    and by the API's way, the 50 closest by meaning reordered by
+    ``w * meaning + (1 - w) * ALS`` for each weight on meaning."""
     known = genre >= 0
     share = np.bincount(genre[known]).astype(float) / max(known.sum(), 1)
-    agree = {"meaning": [], "ALS": [], "API blend (0.7 meaning + 0.3 ALS)": []}
+    blends = {w: f"blend {w:g} meaning + {1 - w:g} ALS" + (" (the API's)" if w == 0.7 else "")
+              for w in weights}
+    agree = {name: [] for name in ["meaning", "ALS", *blends.values()]}
     for at in range(0, len(sample), chunk):
         q = sample[at:at + chunk]
         rows = np.arange(len(q))
@@ -292,11 +302,11 @@ def similar_books(sample, unit_vectors, unit_factors, genre, chunk=256) -> dict[
         cs[rows, q] = -np.inf
         fs[rows, q] = -np.inf
         pool = _top(cs, min(DEEP, cs.shape[1]))
-        blend_scores = (0.7 * np.take_along_axis(cs, pool, axis=1)
-                        + 0.3 * np.take_along_axis(fs, pool, axis=1))
-        order = np.argsort(-blend_scores, axis=1, kind="stable")[:, :K]
-        lists = {"meaning": pool[:, :K], "ALS": _top(fs, K),
-                 "API blend (0.7 meaning + 0.3 ALS)": np.take_along_axis(pool, order, axis=1)}
+        pc, pf = np.take_along_axis(cs, pool, axis=1), np.take_along_axis(fs, pool, axis=1)
+        lists = {"meaning": pool[:, :K], "ALS": _top(fs, K)}
+        for w, name in blends.items():
+            order = np.argsort(-(w * pc + (1 - w) * pf), axis=1, kind="stable")[:, :K]
+            lists[name] = np.take_along_axis(pool, order, axis=1)
         for name, top in lists.items():
             agree[name].append((genre[top] == genre[q][:, None]).mean(axis=1))
     random = float(share[genre[sample]].mean())
@@ -365,9 +375,9 @@ def report(header: list[str], methods: list[Method], similar: dict | None,
         books = next(iter(similar.values()))["books"]
         out += [f"6. Similar books: share of the 10 most similar sharing the book's genre "
                 f"({books:,} books)",
-                f"{'':36}{'agreement':>10}{'random':>8}{'lift':>8}"]
+                f"{'':44}{'agreement':>10}{'random':>8}{'lift':>8}"]
         for name, s in similar.items():
-            out.append(f"  {name:34}{_f(s['agreement10'], 10)}{_f(s['random'])}"
+            out.append(f"  {name:42}{_f(s['agreement10'], 10)}{_f(s['random'])}"
                        f"{_f(s['agreement10'] / s['random'], 8, 2)}")
         out.append("")
     out += [
