@@ -69,12 +69,13 @@ def editions():
         conn = psycopg.connect(TEST_DATABASE_URL, connect_timeout=3)
     except psycopg.OperationalError:
         pytest.skip("database not reachable")
+    # Titles as Goodreads writes them: a series book carries its number.
     records = [
-        ("The Hunger Games", "Suzanne Collins", [1.0, 0.0, 0.0]),     # the page
-        ("The Hunger Games", "Suzanne Collins", [0.99, 0.14, 0.0]),   # the same book
-        ("Catching Fire", "Suzanne Collins", [0.95, 0.31, 0.0]),
-        ("Catching Fire", "Suzanne Collins", [0.94, 0.34, 0.0]),      # the same book
-        ("Mockingjay", "Suzanne Collins", [0.90, 0.44, 0.0]),
+        ("The Hunger Games (The Hunger Games, #1)", "Suzanne Collins", [1.0, 0.0, 0.0]),  # page
+        ("The Hunger Games (The Hunger Games, #1)", "Suzanne Collins", [0.99, 0.14, 0.0]),
+        ("Catching Fire (The Hunger Games, #2)", "Suzanne Collins", [0.95, 0.31, 0.0]),
+        ("Catching Fire (The Hunger Games, #2)", "Suzanne Collins", [0.94, 0.34, 0.0]),
+        ("Mockingjay (The Hunger Games, #3)", "Suzanne Collins", [0.90, 0.44, 0.0]),
         ("Far away", "Someone Else", [0.0, 0.0, 1.0]),
     ]
     with conn:
@@ -142,7 +143,8 @@ class TestOneBookOnePlace:
 
     def test_each_book_appears_once(self, editions, client):
         body = client.get(f"/works/{editions[0]}/similar", params={"limit": 2}).json()
-        assert [w["title"] for w in body["results"]] == ["Catching Fire", "Mockingjay"]
+        assert [w["title"] for w in body["results"]] == [
+            "Catching Fire (The Hunger Games, #2)", "Mockingjay (The Hunger Games, #3)"]
         assert body["count"] == 2
 
     def test_the_best_ranked_edition_is_the_one_kept(self, editions, client):
@@ -157,4 +159,102 @@ class TestOneBookOnePlace:
         """Two records dropped, and the panel still holds the three
         other books it was asked for."""
         body = client.get(f"/works/{editions[0]}/similar", params={"limit": 3}).json()
-        assert [w["title"] for w in body["results"]] == ["Catching Fire", "Mockingjay", "Far away"]
+        assert [w["title"] for w in body["results"]] == [
+            "Catching Fire (The Hunger Games, #2)", "Mockingjay (The Hunger Games, #3)",
+            "Far away"]
+
+
+@pytest.fixture
+def translations():
+    """A much-translated book, as the full UCSD catalogue holds one: the
+    page, a subtitle edition, two translations, a sequel in translation,
+    three more books by the author, and other authors' books. Closeness
+    to the page as measured on 29 Nov (0.80-0.95 for its own editions)."""
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL not set")
+    try:
+        conn = psycopg.connect(TEST_DATABASE_URL, connect_timeout=3)
+    except psycopg.OperationalError:
+        pytest.skip("database not reachable")
+    import math
+
+    def at(cos):          # a unit vector this close to [1, 0, 0]
+        return [cos, math.sqrt(1 - cos * cos), 0.0]
+
+    records = [
+        ("The Devil in the White City", "Erik Larson", at(1.0)),                      # page
+        ("The Devil in the White City: Murder, Magic, and Madness", "Erik Larson", at(0.905)),
+        ("O Demónio na Cidade Branca", "Erik Larson", at(0.904)),
+        ("Djevelen i den hvite byen", "Erik Larson", at(0.801)),
+        ("Murder City: The Bloody History of Chicago", "Michael Lesy", at(0.748)),
+        ("Thunderstruck", "Erik Larson", at(0.745)),
+        ("Dead Wake", "Erik Larson", at(0.744)),
+        ("In the Garden of Beasts", "Erik Larson", at(0.743)),
+        ("The White City", "Alec Michod", at(0.742)),
+        ("Shadows in the White City", "Robert W. Walker", at(0.741)),
+    ]
+    with conn:
+        conn.execute("TRUNCATE sources RESTART IDENTITY CASCADE")
+        sid = conn.execute("INSERT INTO sources (name, base_url) VALUES ('k', 'mysql://k') "
+                           "RETURNING id").fetchone()[0]
+        ids = []
+        for j, (title, author, vector) in enumerate(records):
+            wid = conn.execute(
+                "INSERT INTO works (source_id, source_record_id, title, authors, "
+                "content_hash, items_hash) VALUES (%s, %s, %s, %s, 'c', 'i') RETURNING id",
+                (sid, f"K:{j}", title, [author])).fetchone()[0]
+            conn.execute(
+                "INSERT INTO embeddings (work_id, vector, dimensions, model, "
+                "embedder_version, source_hash) VALUES (%s, %s, 3, 'test', 1, 'c')",
+                (wid, vector))
+            ids.append(wid)
+        conn.commit()
+    from bookrs.api import vectors
+    vectors.CATALOGUE = vectors.CatalogueVectors()
+    return ids
+
+
+class TestEditionsUnderOtherTitles:
+    def test_subtitle_editions_and_translations_are_the_page_book(self, translations, client):
+        body = client.get(f"/works/{translations[0]}/similar", params={"limit": 10}).json()
+        got = [w["title"] for w in body["results"]]
+        for own in ("The Devil in the White City: Murder, Magic, and Madness",
+                    "O Demónio na Cidade Branca", "Djevelen i den hvite byen"):
+            assert own not in got
+        assert got[0] == "Murder City: The Bloody History of Chicago"
+
+    def test_at_most_two_books_by_one_author(self, translations, client):
+        body = client.get(f"/works/{translations[0]}/similar", params={"limit": 10}).json()
+        larson = [w["title"] for w in body["results"] if w["authors"] == ["Erik Larson"]]
+        assert larson == ["Thunderstruck", "Dead Wake"]
+        assert [w["title"] for w in body["results"]][-2:] == [
+            "The White City", "Shadows in the White City"]
+
+
+class TestSameWork:
+    """The rule itself, on titles from the full UCSD catalogue."""
+
+    def _w(self, title, author="J.K. Rowling"):
+        from types import SimpleNamespace
+        return SimpleNamespace(title=title, authors=[author])
+
+    def test_a_series_number_decides_between_two_numbered_books(self):
+        from bookrs.api.main import _same_work
+        four = self._w("Harry Potter and the Goblet of Fire (Harry Potter, #4)")
+        assert not _same_work(four, self._w("Harry Potter y la Orden del Fénix (Harry Potter, #5)"),
+                              0.89)
+        assert _same_work(four, self._w("Harry Potter & the Goblet of Fire (Harry Potter, #4)"))
+        # The series' name translated: the number and the text decide.
+        assert _same_work(four, self._w("Гаррі Поттер і келих вогню (Гаррі Поттер, #4)"), 0.946)
+        assert not _same_work(four, self._w("Гаррі Поттер і келих вогню (Гаррі Поттер, #4)"), 0.5)
+
+    def test_unnumbered_translations_by_their_text(self):
+        from bookrs.api.main import _same_work
+        four = self._w("Harry Potter and the Goblet of Fire (Harry Potter, #4)")
+        assert _same_work(four, self._w("Harry Potter Og Flammernes Pokal"), 0.94)
+        assert not _same_work(four, self._w("Harry Potter Og Flammernes Pokal"), 0.7)
+
+    def test_another_author_is_never_the_same_work(self):
+        from bookrs.api.main import _same_work
+        assert not _same_work(self._w("The White City"), self._w("The White City", "Alec Michod"),
+                              0.99)

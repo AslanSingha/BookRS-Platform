@@ -332,6 +332,16 @@ class TestBecauseYouRated:
         assert second and not first & second
         assert second <= {ids[5], ids[6], ids[7], ids[8]}
 
+    def test_the_anchors_other_editions_are_not_similar_books(self, client, liked):
+        """A translation of A5 (same author, text almost the same) is A5,
+        not a book like it."""
+        sid, ids = liked
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute("UPDATE works SET title = 'A5 en traduction', authors = %s "
+                         "WHERE id = %s", (["Author A5"], ids[9]))
+        body = _because(client, sid, limit=2).json()
+        assert ids[9] not in {w["id"] for w in body["rows"][0]["results"]}
+
     def test_limit(self, client, liked):
         sid, _ = liked
         assert len(_because(client, sid, limit=1).json()["rows"][0]["results"]) == 1

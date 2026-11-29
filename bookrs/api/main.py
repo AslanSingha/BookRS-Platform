@@ -369,6 +369,9 @@ def get_work(work_id: int) -> dict:
 # among 2,000 records; ten spare places cover far more than a panel of
 # six ever meets.
 SIMILAR_EDITION_SLACK = 10
+# How far down a similar-books list is read when editions and
+# translations of the page's own book crowd its top.
+SIMILAR_DEEP = 120
 
 
 @app.get("/works/{work_id}/similar")
@@ -418,12 +421,20 @@ def similar(
         found = queries.similar_works(conn, work_id, limit=limit + SIMILAR_EDITION_SLACK,
                                       exclude_title_only=exclude_title_only,
                                       cross_source=cross_source)
+        if len(found) >= limit + SIMILAR_EDITION_SLACK:
+            # A much-translated book can fill the first window with its
+            # own editions; look deeper once rather than show a short
+            # panel.
+            found = queries.similar_works(conn, work_id, limit=SIMILAR_DEEP,
+                                          exclude_title_only=exclude_title_only,
+                                          cross_source=cross_source)
         signal = queries.FACTORS.signal(conn)
     # One book, one place: the best-ranked edition of each book, and no
     # edition of the book the page is about (its other edition is not a
     # similar book, it is the same one).
     own = _canonical_key(probe)
-    results = [w for w in _collapse_editions(found) if _canonical_key(w) != own][:limit]
+    results = _distinct_from(
+        probe, [w for w in _collapse_editions(found) if _canonical_key(w) != own])[:limit]
     return {
         "work_id": work_id,
         "count": len(results),
@@ -630,6 +641,94 @@ def _collapse_editions(works):
     return out
 
 
+# One book, many records. The full UCSD catalogue holds a popular book
+# in many editions and translations, with titles that differ ("The Devil
+# in the White City: Murder, Magic, and Madness at the Fair", "O Demónio
+# na Cidade Branca"), so the exact title-and-author key above misses
+# them: on 29 Nov "Because you rated The Devil in the White City" showed
+# five other editions of it and one other book.
+#
+# Two records by the same first author are the same work when
+#   * one title, less its subtitle and series marker, starts with the
+#     other's (subtitle variants);
+#   * both carry the same series number, "(Harry Potter, #4)" (Goodreads'
+#     own way of numbering a series), and the same series name or, the
+#     name translated, texts SAME_WORK_COSINE alike;
+#   * either has no series marker and their texts are at least
+#     SAME_WORK_COSINE alike (translations: the multilingual model puts a
+#     book and its translation close; measured 0.80-0.95 for Devil in the
+#     White City and Goblet of Fire, against 0.70-0.77 for the nearest
+#     other books).
+# Two different numbers in one series are different works, however alike:
+# Goblet of Fire's translations and Order of the Phoenix's were measured
+# at 0.89 alike, so a threshold alone cannot tell them apart.
+SAME_WORK_COSINE = 0.80
+# Books by one author in one list of similar books. Two leave room for a
+# sequel and keep a list from becoming one author's shelf.
+SIMILAR_PER_AUTHOR = 2
+
+_SERIES = re.compile(r"\(([^()#]*?),?\s*#\s*(\d+(?:\.\d+)?)\)\s*$")
+
+
+def _norm(text: str) -> str:
+    t = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    for art in _ARTICLES:
+        if t.startswith(art):
+            return t[len(art):]
+    return t
+
+
+def _first_author(work) -> str:
+    return re.sub(r"[^a-z]", "", (work.authors[0] if work.authors else "").lower())
+
+
+def _series(work) -> tuple[str, str] | None:
+    m = _SERIES.search(work.title or "")
+    return (_norm(m.group(1)), m.group(2)) if m else None
+
+
+def _base_title(work) -> str:
+    title = _SERIES.sub("", work.title or "")
+    title = re.split(r":|\s[-\u2013\u2014]\s", title, maxsplit=1)[0]
+    return _norm(title)
+
+
+def _same_work(a, b, cosine: float | None = None) -> bool:
+    """Whether two records by one author are one work (see above)."""
+    if not _first_author(a) or _first_author(a) != _first_author(b):
+        return False
+    sa, sb = _series(a), _series(b)
+    if sa and sb:
+        if sa[1] != sb[1]:
+            return False                    # #4 and #5: never one work
+        # The same number: one work if the series is named alike, or --
+        # its name translated, "(Гаррі Поттер, #4)" -- if the texts are.
+        return sa[0] == sb[0] or (cosine is not None and cosine >= SAME_WORK_COSINE)
+    ta, tb = _base_title(a), _base_title(b)
+    if ta and tb and (ta.startswith(tb) or tb.startswith(ta)):
+        return True
+    return cosine is not None and cosine >= SAME_WORK_COSINE
+
+
+def _distinct_from(page, works):
+    """``works`` (best first, each with its closeness to ``page`` as
+    content_score) less every edition of ``page`` and every second
+    edition of one work, at most SIMILAR_PER_AUTHOR per author."""
+    kept, per_author = [], {}
+    for w in works:
+        if _same_work(page, w, w.content_score):
+            continue
+        if any(_same_work(k, w) for k in kept):
+            continue
+        author = _first_author(w)
+        if author and per_author.get(author, 0) >= SIMILAR_PER_AUTHOR:
+            continue
+        per_author[author] = per_author.get(author, 0) + 1
+        kept.append(w)
+    return kept
+
+
 # --------------------------------------------------------------------
 # Recommendations for one patron.
 #
@@ -781,7 +880,10 @@ def patron_because(
     book (queries.similar_works: closest by meaning, reordered by what
     readers rated where both books have factors), less every book the
     patron has rated, in any edition, and every book an earlier row
-    already shows. A liked book with no similar books left (no vector,
+    already shows. Editions and translations of the anchor, and of any
+    book the patron rated, count as that book (``_same_work``), and a row
+    holds at most SIMILAR_PER_AUTHOR books by one author. A liked book
+    with no similar books left (no vector,
     or every neighbour already rated or shown) gives no row; the next
     liked book is tried.
 
@@ -801,7 +903,8 @@ def patron_because(
             "ORDER BY r.rated_at DESC, r.work_id DESC",
             (source_id, x_bookrs_patron)).fetchall()
         # Never recommended: every book the patron rated, in any edition.
-        shown = {_canonical_key(SimpleNamespace(title=t, authors=a)) for _, _, t, a in rated}
+        rated_works = [SimpleNamespace(title=t, authors=a) for _, _, t, a in rated]
+        shown = {_canonical_key(w) for w in rated_works}
         anchored: set[tuple[str, str]] = set()
         for work_id, stars, title, authors in rated:
             if len(rows) == anchors:
@@ -816,11 +919,11 @@ def patron_because(
             if anchor is None:
                 continue
             found = queries.similar_works(
-                conn, work_id, limit=min(limit + SIMILAR_EDITION_SLACK + len(shown), 200))
+                conn, work_id, limit=min(max(limit + SIMILAR_EDITION_SLACK + len(shown),
+                                             SIMILAR_DEEP), 200))
             picked = []
-            for w in _collapse_editions(found):
-                k = _canonical_key(w)
-                if k in shown:
+            for w in _distinct_from(anchor, _collapse_editions(found)):
+                if _canonical_key(w) in shown or any(_same_work(r, w) for r in rated_works):
                     continue
                 picked.append(w)
                 if len(picked) == limit:
