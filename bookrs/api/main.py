@@ -90,11 +90,34 @@ async def lifespan(app: FastAPI):
     warm = threading.Thread(target=_warm_caches, name="bookrs-warm", daemon=True)
     warm.start()
     app.state.warm = warm
+    stop = threading.Event()
+    keep = threading.Thread(target=_keep_fresh, args=(stop,), name="bookrs-fresh", daemon=True)
+    keep.start()
 
     yield
+    stop.set()
     vectors.CATALOGUE.connect = None
     warm.join(timeout=10)
+    keep.join(timeout=10)
     pool.close()
+
+
+def _keep_fresh(stop: threading.Event) -> None:
+    """After a refit, load the new factor space and readers' vectors in
+    the background, so no patron waits for them: on 29 Nov the first
+    "Readers like you" after a refit took 7.6 s, the next 0.13 s. Looks
+    every BOOKRS_CACHE_PROBE_SECONDS, for the libraries already loaded;
+    while it loads, a request needing the same waits for it rather than
+    loading twice, and the vectors held before keep answering nothing
+    else in between (a space and readers from two fits never mix)."""
+    while not stop.wait(vectors.probe_seconds()):
+        try:
+            with pool.connection() as conn:
+                for source_id in list(_spaces._spaces):
+                    if _spaces.get(conn, source_id) is not None:
+                        _readers.get(conn, source_id)
+        except Exception:
+            log.exception("background refresh failed; requests load what they need")
 
 
 def _warm_caches() -> None:
@@ -132,6 +155,11 @@ def _warm_caches() -> None:
             for source_id in sources:
                 _readers.get(conn, source_id)
             log.info("warm: readers' vectors in %.1fs", time.monotonic() - step)
+
+            step = time.monotonic()
+            for source_id in sources:
+                _genre_list(conn, source_id)
+            log.info("warm: genres in %.1fs", time.monotonic() - step)
 
             step = time.monotonic()
             queries.FACTORS.get(conn)
@@ -372,6 +400,83 @@ def popular_works(
     return {"offset": offset, "has_more": more,
             # How many readers chose each book is the order, not a score
             # a page should show.
+            "results": [{k: v for k, v in _summary(w).items() if k != "score"} for w in page]}
+
+
+# --------------------------------------------------------------------
+# Genres: the library's own, from Koha's collection code (items.ccode),
+# where the UCSD fixture put each book's Goodreads genre. One genre per
+# book there; a library whose items carry several gets the book under
+# each. The names are shown as Koha has them: these codes have no
+# display names in Koha's CCODE list, so the OPAC itself shows them raw.
+
+GENRES_TTL = 600.0                      # seconds a library's genre list is kept
+_genres: dict[int, tuple[float, list]] = {}
+
+
+def _genre_list(conn, source_id: int) -> list[dict]:
+    """The library's genres, largest first, each with how many books it
+    holds and how many of those readers have rated (have factors)."""
+    held = _genres.get(source_id)
+    if held is not None and time.monotonic() - held[0] < GENRES_TTL:
+        return held[1]
+    rows = conn.execute(
+        "SELECT i.collection, count(DISTINCT i.work_id), count(DISTINCT f.work_id) "
+        "FROM items i JOIN works w ON w.id = i.work_id "
+        "LEFT JOIN work_factors f ON f.work_id = i.work_id "
+        "WHERE w.source_id = %s AND w.deleted_at IS NULL "
+        "AND i.collection IS NOT NULL AND i.collection <> '' "
+        "GROUP BY i.collection ORDER BY 2 DESC, 1", (source_id,)).fetchall()
+    out = [{"name": g, "books": int(n), "rated_books": int(r)} for g, n, r in rows]
+    _genres[source_id] = (time.monotonic(), out)
+    return out
+
+
+def _genre_books(conn, source_id: int, genre: str, want: int, seen=()) -> list:
+    """Up to ``want + 1`` books of one genre, most-rated first (the readers
+    who rated each, from the last refit), one record per book and none
+    an edition of a book in ``seen``; read deeper while editions were
+    dropped, as the recommendations are."""
+    depth = want + 1 + 20
+    cosine = _catalogue_cosine(conn)
+    for _ in range(4):
+        rows = conn.execute(
+            "SELECT f.work_id, f.n_patrons FROM work_factors f "
+            "JOIN works w ON w.id = f.work_id "
+            "WHERE w.source_id = %s AND w.deleted_at IS NULL AND EXISTS ("
+            "  SELECT 1 FROM items i WHERE i.work_id = f.work_id AND i.collection = %s) "
+            "ORDER BY f.n_patrons DESC, f.work_id LIMIT %s",
+            (source_id, genre, depth)).fetchall()
+        found = _summaries(conn, [r[0] for r in rows])
+        own = {w.id for w in seen}
+        books = _one_per_work([w for w in found if w.id not in own], cosine, seen=seen)
+        if len(books) > want or len(rows) < depth:
+            break
+        depth *= 2
+    return books[:want + 1]
+
+
+@app.get("/genres")
+def genres(source_id: int = Query(..., ge=1)) -> dict:
+    """The library's genres, largest first. Public."""
+    with pool.connection() as conn:
+        return {"genres": _genre_list(conn, source_id)}
+
+
+@app.get("/genres/popular")
+def genre_popular(
+    source_id: int = Query(..., ge=1),
+    genre: str = Query(..., min_length=1, max_length=80),
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
+) -> dict:
+    """The books of one genre most readers rated, one edition each, paged.
+    Public, like /works/popular: the same for everyone."""
+    with pool.connection() as conn:
+        books = _genre_books(conn, source_id, genre, min(offset + limit, LIST_MAX))
+        page, more = _page(books, offset, limit)
+        page = _best_editions(conn, page)
+    return {"genre": genre, "offset": offset, "has_more": more,
             "results": [{k: v for k, v in _summary(w).items() if k != "score"} for w in page]}
 
 
@@ -1343,6 +1448,61 @@ def patron_readers_like_you(
     answer.update(readers=len(near), has_more=more, results=[
         {key: value for key, value in _summary(w).items() if key != "score"}
         | {"liked_by": int(w.score)} for w in page])
+    return answer
+
+
+# A patron's favourite genre: the one holding most of the books they
+# rated GENRE_LIKED stars or more.
+GENRE_LIKED = 4
+
+
+@app.get("/patrons/me/genre", include_in_schema=False)
+def patron_genre(
+    response: Response,
+    source_id: int = Query(..., ge=1),
+    genre: str | None = Query(None, min_length=1, max_length=80),
+    limit: int = Query(6, ge=1, le=24),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
+    x_bookrs_token: str | None = Header(None),
+    x_bookrs_patron: str | None = Header(None),
+) -> dict:
+    """Popular in a genre, for one patron: their favourite unless another
+    is asked for, and none of the books they rated, in any edition.
+
+    ``favourite`` is the genre holding most of the books the patron rated
+    GENRE_LIKED stars or more (ties: the larger genre), with how many;
+    null for a patron who liked none. With no ``genre`` asked and no
+    favourite, the list is empty.
+    """
+    from collections import Counter
+
+    _authorise_patron(x_bookrs_token, x_bookrs_patron)
+    response.headers["Cache-Control"] = "no-store, private"
+
+    with pool.connection() as conn:
+        rated = conn.execute(
+            "SELECT r.work_id, r.rating, "
+            "  (SELECT i.collection FROM items i WHERE i.work_id = r.work_id "
+            "   AND i.collection IS NOT NULL AND i.collection <> '' LIMIT 1) "
+            "FROM ratings r WHERE r.source_id = %s AND r.patron_ref = %s",
+            (source_id, x_bookrs_patron)).fetchall()
+        size = {g["name"]: g["books"] for g in _genre_list(conn, source_id)}
+        liked = Counter(g for _, stars, g in rated if g and stars >= GENRE_LIKED)
+        favourite = None
+        if liked:
+            name = max(liked, key=lambda g: (liked[g], size.get(g, 0)))
+            favourite = {"name": name, "liked": liked[name]}
+        chosen = genre or (favourite or {}).get("name")
+        answer = {"favourite": favourite, "genre": chosen, "ratings_used": len(rated),
+                  "offset": offset, "has_more": False, "results": []}
+        if not chosen:
+            return answer
+        seen = _summaries(conn, [int(w) for w, _, _ in rated])
+        books = _genre_books(conn, source_id, chosen, min(offset + limit, LIST_MAX), seen)
+        page, more = _page(books, offset, limit)
+        page = _best_editions(conn, page, seen=seen)
+    answer.update(has_more=more, results=[
+        {k: v for k, v in _summary(w).items() if k != "score"} for w in page])
     return answer
 
 

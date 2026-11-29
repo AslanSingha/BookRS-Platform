@@ -96,21 +96,26 @@ writes to Koha: it loads the UCSD test data).
 | `GET /patrons/me/search` | a patron's search by meaning, reordered by their ratings |
 | `GET /patrons/me/because` | rows of books like the ones a patron rated highly, asked the same way |
 | `GET /patrons/me/readers-like-you` | books liked by the 50 readers closest to a patron in taste, asked the same way |
+| `GET /patrons/me/genre` | popular in a patron's favourite genre (or one asked for), less their own books, asked the same way |
 | `GET /works/{id}/similar` | similar books, with the signal behind each |
 | `GET /works/popular` | the most-rated books |
 | `GET /search/semantic` | free-text search by meaning, with a score floor |
 | `GET /search/exact` | ISBN, title or author lookup |
 | `GET /works/{id}` | a single record with availability |
 | `GET /works/by-record-id/{id}` | resolve Koha's biblionumber |
+| `GET /genres` | the library's genres (Koha's collection code), largest first |
+| `GET /genres/popular` | one genre's most-rated books, one edition each, paged |
 | `GET /widget.js` | the OPAC script |
 | `GET /sources` | per-library counts: books read, embedded, factorised |
 | `GET /health` | totals, the vectors held, and each scheduled job's last run |
 
 ## Not yet built
 
-- **The thesis's other homepage sections:** Trending Now, Because you
-  searched, Popular in your favourite genre; and browsing by genre.
-  (Because you rated and Readers like you are built.)
+- **The thesis's other homepage sections:** Trending Now (the UCSD
+  ratings' dates are the dates they were loaded, so "trending" would be
+  invented) and Because you searched. (Because you rated, Readers like
+  you, and Popular in your favourite genre with browsing by genre are
+  built.)
 - **New books nobody has rated** get no ALS signal; only content can
   place them (`bookrs.evaluation.newbooks`: 18 times better than random
   on the full catalogue, but rarely the exact book).
@@ -510,6 +515,11 @@ to be restarted. With the scheduler running:
    the API holds those of readers with 5 or more ratings, at most 341 MB
    for 666,087 readers); until the first refit after migration 10 that
    row is not shown.
+   Under everything, for visitors too, **Browse by genre**: a button for
+   each of the library's genres (Koha's collection codes) and that
+   genre's most-rated books. A patron's opens on their favourite genre,
+   the one holding most of the books they gave 4 or 5 stars, and never
+   lists a book they rated.
    The *More recommended for you* page shows 24 books, and **Show more**
    adds the next 24 in place, up to 200.
 6. Rate two more and read again: the list changes, and from five

@@ -267,6 +267,17 @@ MIGRATIONS: tuple[Migration, ...] = (
             )""",
         ),
     ),
+    Migration(
+        version=11,
+        description="index: works by how many readers rated them",
+        statements=(
+            # "Popular in a genre" walks the rated books most-rated first
+            # and stops at a page's worth; without this it sorts all
+            # 140,245 for every page.
+            "CREATE INDEX IF NOT EXISTS work_factors_n_patrons_idx "
+            "ON work_factors (n_patrons DESC, work_id)",
+        ),
+    ),
 )
 
 _LEDGER = """

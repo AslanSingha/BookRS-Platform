@@ -1,7 +1,7 @@
 package Koha::Plugin::Com::BookRS::Widget::Controller;
 
 # Routes under /api/v1/contrib/bookrs: recommendations, search, because,
-# readers-like-you
+# readers-like-you, genre
 #
 # Who is asking is decided by Koha, not by this code and not by the
 # browser. Koha's REST layer authenticates the request -- from the
@@ -79,6 +79,17 @@ sub readers_like_you {
     my $c = shift->openapi->valid_input or return;
     return _ask( $c, '/patrons/me/readers-like-you', { limit => _limit( $c, 6 ), offset => _offset($c) },
         'Log in to see what readers like you liked.' );
+}
+
+# Popular in a genre, without the books this patron rated: their
+# favourite genre unless another is asked for. Same identity rules.
+sub genre {
+    my $c = shift->openapi->valid_input or return;
+    my %form = ( limit => _limit( $c, 6 ), offset => _offset($c) );
+    my $genre = $c->param('genre') // '';
+    $genre =~ s/^\s+|\s+$//g;
+    $form{genre} = substr( $genre, 0, 80 ) if length $genre;
+    return _ask( $c, '/patrons/me/genre', \%form, 'Log in to see your favourite genre.' );
 }
 
 sub _limit {

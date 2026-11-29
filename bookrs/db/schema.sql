@@ -389,6 +389,8 @@ CREATE TABLE work_factors (
 CREATE INDEX work_factors_version_idx ON work_factors (factoriser_version);
 -- The latest refit, which the API checks for (migration 9).
 CREATE INDEX work_factors_trained_at_idx ON work_factors (trained_at);
+-- Popular in a genre: most-rated first (migration 11).
+CREATE INDEX work_factors_n_patrons_idx ON work_factors (n_patrons DESC, work_id);
 
 -- Each reader's vector from the last refit (migration 10), for "Readers
 -- like you also liked". Unit length, 4-byte little-endian floats.

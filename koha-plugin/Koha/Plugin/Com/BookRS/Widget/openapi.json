@@ -387,5 +387,115 @@
         }
       }
     }
+  },
+  "/genre": {
+    "get": {
+      "x-mojo-to": "Com::BookRS::Widget::Controller#genre",
+      "operationId": "bookrsPopularInMyGenre",
+      "tags": [
+        "bookrs"
+      ],
+      "summary": "Popular in a genre, for the logged-in patron: their favourite unless another is asked",
+      "description": "The books of one genre (Koha's collection code) most readers rated, none the patron rated in any edition. The genre is the patron's favourite (the one holding most of the books they rated 4 or 5 stars) unless one is asked for. Identity as for /recommendations.",
+      "parameters": [
+        {
+          "name": "genre",
+          "in": "query",
+          "required": false,
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "A genre, as /genres on the platform lists them (default: the patron's favourite)."
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "description": "How many books to return (default 6)."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199,
+          "description": "How many books of the list to skip: the next page, for \"Show more\" (default 0)."
+        }
+      ],
+      "produces": [
+        "application/json"
+      ],
+      "responses": {
+        "200": {
+          "description": "The genre, the patron's favourite, and the books",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "favourite": {
+                "description": "The patron's favourite genre and how many books they liked in it; null if none"
+              },
+              "genre": {
+                "description": "The genre listed; null if none was asked and the patron has no favourite"
+              },
+              "ratings_used": {
+                "type": "integer"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "has_more": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "400": {
+          "description": "Bad request",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "401": {
+          "description": "Not logged in",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "500": {
+          "description": "Internal error",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "502": {
+          "description": "BookRS-Platform could not answer",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "503": {
+          "description": "Not configured, or no model yet",
+          "schema": {
+            "type": "object"
+          }
+        }
+      }
+    }
   }
 }

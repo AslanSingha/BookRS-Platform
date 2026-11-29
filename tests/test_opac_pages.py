@@ -611,3 +611,86 @@ class TestReadersLikeYou:
         main = find(out["body"], cls="maincontent")[0]
         assert [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:2]] == [
             "Recommended for you", "Readers like you also liked"]
+
+
+GENRE = "/api/v1/contrib/bookrs/genre"
+GENRES = {f"{API}/genres?": {"status": 200, "body": {"genres": [
+    {"name": "fiction", "books": 9, "rated_books": 5},
+    {"name": "fantasy, paranormal", "books": 7, "rated_books": 4},
+    {"name": "poetry", "books": 2, "rated_books": 0}]}}}
+
+
+def shelf(*titles, more=False, start=700, **extra):
+    return {"status": 200, "body": {"offset": 0, "has_more": more, **extra, "results": [
+        {"title": t, "authors": [f"Author of {t}"], "biblionumber": str(start + i)}
+        for i, t in enumerate(titles)]}}
+
+
+class TestBrowseByGenre:
+    PUBLIC = {f"{API}/genres/popular?limit=6&genre=fiction": shelf("Fic A", "Fic B", more=True),
+              f"{API}/genres/popular?limit=6&genre=fantasy%2C%20paranormal": shelf("Fan A")}
+
+    def _panel(self, out):
+        return find(out["body"], cls="bookrs-genres")[0]
+
+    def test_a_visitor_sees_the_largest_genre_and_a_button_for_each_rated_one(self):
+        out = run(page=MAIN_COLUMN, routes={**GENRES, **self.PUBLIC, **POPULAR})
+        main = find(out["body"], cls="maincontent")[0]
+        heads = [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:2]]
+        assert heads == ["Popular in this library", "Browse by genre"]
+        panel = self._panel(out)
+        buttons = find(panel, cls="bookrs-genre")
+        assert [text(b) for b in buttons] == ["Fiction", "Fantasy, paranormal"]   # none for poetry
+        assert [b["attrs"]["aria-pressed"] for b in buttons] == ["true", "false"]
+        assert titles(panel) == ["Fic A", "Fic B"]
+        assert text(find(panel, cls="bookrs-note")[0]) == (
+            "The books in Fiction most rated by readers here.")
+        assert find(panel, cls="bookrs-show-more")
+
+    def test_a_button_shows_that_genre_in_place(self):
+        out = run(page=MAIN_COLUMN, clicks=["bookrs-genre-1"],
+                  routes={**GENRES, **self.PUBLIC, **POPULAR})
+        panel = self._panel(out)
+        assert titles(panel) == ["Fan A"]
+        assert [b["attrs"]["aria-pressed"] for b in find(panel, cls="bookrs-genre")] == [
+            "false", "true"]
+        assert len(find(panel, cls="bookrs-genre-shelf")) == 1
+
+    def test_show_more_in_a_genre(self):
+        out = run(page=MAIN_COLUMN, clicks=["bookrs-show-more"], routes={
+            **GENRES, **self.PUBLIC, **POPULAR,
+            f"{API}/genres/popular?limit=6&genre=fiction&source_id=54&offset=2": shelf("Fic C", start=800)})
+        assert titles(self._panel(out)) == ["Fic A", "Fic B", "Fic C"]
+
+    def test_a_patron_starts_on_their_favourite_less_their_own_books(self):
+        mine = shelf("Fan B", favourite={"name": "fantasy, paranormal", "liked": 3},
+                     genre="fantasy, paranormal")
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_genre_route=GENRE,
+                  routes={ROUTE: personal(), GENRE: mine, **GENRES, **POPULAR})
+        panel = self._panel(out)
+        assert titles(panel) == ["Fan B"]
+        assert text(find(panel, cls="bookrs-note")[0]) == (
+            "Your favourite genre: you gave 3 books in it 4 or 5 stars. "
+            "The books in Fantasy, paranormal most rated by readers here, less the ones you rated.")
+        asked = [r for r in out["requests"] if GENRE in r["url"]]
+        assert asked[0]["url"] == GENRE + "?limit=6" and asked[0]["credentials"] == "same-origin"
+        main = find(out["body"], cls="maincontent")[0]
+        assert text(find(main["children"][-2], cls="bookrs-heading")[0]) == "Browse by genre"
+        assert main["children"][-1]["id"] == "news"
+
+    def test_a_patron_without_a_favourite_starts_on_the_largest(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_genre_route=GENRE,
+                  routes={ROUTE: personal(), GENRE + "?limit=6&genre=fiction": shelf("Fic Z"),
+                          GENRE: shelf(favourite=None, genre=None), **GENRES, **POPULAR})
+        assert titles(self._panel(out)) == ["Fic Z"]
+
+    def test_if_the_patron_route_fails_the_public_list_is_shown(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_genre_route=GENRE,
+                  routes={ROUTE: personal(), GENRE: {"status": 502, "body": {}},
+                          **GENRES, **self.PUBLIC, **POPULAR})
+        assert titles(self._panel(out)) == ["Fic A", "Fic B"]
+
+    def test_no_genres_no_panel(self):
+        out = run(page=MAIN_COLUMN, routes={f"{API}/genres?": {"status": 200, "body": {"genres": []}},
+                                            **POPULAR})
+        assert not find(out["body"], cls="bookrs-genres")

@@ -95,6 +95,9 @@
   /* Same rules again: books liked by the readers whose ratings are
    * closest to the patron's. */
   var PATRON_READERS_ROUTE = script.getAttribute("data-patron-readers-route") || "";
+  /* Same rules again: popular in a genre, less the patron's own books,
+   * opening on their favourite genre. */
+  var PATRON_GENRE_ROUTE = script.getAttribute("data-patron-genre-route") || "";
   var FOR_YOU_URL = script.getAttribute("data-for-you-url") || "";
   var SEMANTIC_URL = script.getAttribute("data-semantic-url") || "";
   /* Lower than data-min-score on purpose: there the suggestions are
@@ -244,7 +247,11 @@
       ".bookrs-search-input{flex:1 1 18em;padding:.45em .6em;font-size:1em}",
       ".bookrs-offer{margin:.5em 0;font-size:.95em}",
       ".bookrs-count{margin:.8em 0 .3em;font-size:.85em;color:#555}",
-      ".bookrs-show-more{padding:.45em 1.2em;font-size:.95em;cursor:pointer}"
+      ".bookrs-show-more{padding:.45em 1.2em;font-size:.95em;cursor:pointer}",
+      ".bookrs-genre-bar{display:flex;flex-wrap:wrap;gap:.4em;margin:0 0 .9em}",
+      ".bookrs-genre{padding:.3em .8em;font-size:.88em;border:1px solid #ccc;border-radius:1em;",
+      "  background:#fff;cursor:pointer}",
+      ".bookrs-genre[aria-pressed=true]{background:#333;color:#fff;border-color:#333}"
     ].join("");
     document.head.appendChild(css);
   }
@@ -575,6 +582,108 @@
     }, function () { return null; });
   }
 
+  /* Genres as the library names them (Koha's collection code), with a
+   * capital letter: "fantasy, paranormal" reads "Fantasy, paranormal". */
+  function genreName(name) {
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+  }
+
+  /* One page of a genre's most-rated books: through Koha with the
+   * patron's session when `mine` (their own books left out), else from
+   * the public list. */
+  function genreBooks(name, limit, offset, mine) {
+    if (mine) {
+      var url = PATRON_GENRE_ROUTE + "?limit=" + limit + (name ? "&genre=" + encodeURIComponent(name) : "")
+              + (offset ? "&offset=" + offset : "");
+      return fetch(url, { credentials: "same-origin", headers: { "Accept": "application/json" } })
+        .then(function (r) {
+          if (!r.ok) { throw new Error("HTTP " + r.status); }
+          return r.json();
+        });
+    }
+    var path = "/genres/popular?limit=" + limit + "&genre=" + encodeURIComponent(name);
+    if (SOURCE_ID) { path += "&source_id=" + encodeURIComponent(SOURCE_ID); }
+    if (offset) { path += "&offset=" + offset; }
+    return request(path);
+  }
+
+  /* "Browse by genre": one button per genre readers have rated books in,
+   * and under them that genre's most-rated books, with "Show more". A
+   * logged-in patron's panel opens on their favourite genre (the one
+   * holding most of the books they gave 4 or 5 stars) and never lists a
+   * book they rated; anyone else's opens on the largest genre. Resolves
+   * to the panel, or to null when there is nothing to show. */
+  function genrePanel(mine) {
+    if (!SOURCE_ID) { return Promise.resolve(null); }
+    mine = !!(mine && PATRON_GENRE_ROUTE);
+    return request("/genres?source_id=" + encodeURIComponent(SOURCE_ID)).then(function (data) {
+      var genres = ((data && data.genres) || []).filter(function (g) { return g.rated_books > 0; });
+      if (!genres.length) { return null; }
+      var first = mine ? genreBooks(null, LIMIT, 0, true).then(null, function () { mine = false; return null; })
+                       : Promise.resolve(null);
+      return first.then(function (opening) {
+        var favourite = opening && opening.favourite ? opening.favourite : null;
+        var panel = element("div", "bookrs-panel bookrs-genres");
+        panel.appendChild(element("h3", "bookrs-heading", "Browse by genre"));
+        var bar = element("div", "bookrs-genre-bar");
+        panel.appendChild(bar);
+        var shelf = null;
+        var buttons = [];
+
+        function choose(name, ready) {
+          buttons.forEach(function (b) {
+            b.setAttribute("aria-pressed", b._genre === name ? "true" : "false");
+          });
+          var asked = ready ? Promise.resolve(ready) : genreBooks(name, LIMIT, 0, mine);
+          return asked.then(function (page) {
+            var next = element("div", "bookrs-genre-shelf");
+            var note = favourite && favourite.name === name
+              ? "Your favourite genre: you gave " + favourite.liked
+                + (favourite.liked === 1 ? " book" : " books") + " in it 4 or 5 stars. "
+              : "";
+            note += "The books in " + genreName(name) + " most rated by readers here"
+                  + (mine ? ", less the ones you rated." : ".");
+            next.appendChild(element("p", "bookrs-note", note));
+            var list = element("ul", "bookrs-list");
+            var results = (page && page.results) || [];
+            results.forEach(function (work) { list.appendChild(card(work)); });
+            next.appendChild(list);
+            if (!results.length) {
+              next.appendChild(element("p", "bookrs-note", "No books to show in this genre yet."));
+            }
+            next.appendChild(element("p", "bookrs-credit", "Suggestions from this library's own catalogue"));
+            if (shelf) { panel.removeChild(shelf); }
+            panel.appendChild(next);
+            shelf = next;
+            if (page && page.has_more) {
+              showMore(next, { results: results, has_more: true, next: function (offset) {
+                return genreBooks(name, LIMIT, offset, mine).then(function (more) {
+                  return { results: (more && more.results) || [], has_more: !!(more && more.has_more) };
+                });
+              } });
+            }
+          }, function () {
+            if (shelf) { panel.removeChild(shelf); }
+            shelf = element("div", "bookrs-genre-shelf");
+            shelf.appendChild(element("p", "bookrs-note", "This genre could not be loaded. Try again."));
+            panel.appendChild(shelf);
+          });
+        }
+
+        genres.forEach(function (g, i) {
+          var b = element("button", "bookrs-genre bookrs-genre-" + i, genreName(g.name));
+          b.setAttribute("type", "button");
+          b._genre = g.name;
+          b.addEventListener("click", function () { choose(g.name); });
+          buttons.push(b);
+          bar.appendChild(b);
+        });
+        var start = favourite ? favourite.name : genres[0].name;
+        return choose(start, favourite ? opening : null).then(function () { return panel; });
+      });
+    }).then(null, function () { return null; });
+  }
+
   function isHomePage() {
     var path = window.location.pathname;
     return path === "/" || /\/opac-main\.pl$/.test(path);
@@ -596,26 +705,34 @@
       }
       if (placeholder) { clear(placeholder); placeholder.appendChild(panel); }
       else { host.insertBefore(panel, host.firstChild || null); }
+      var after = panel;
+      function place(next) {
+        after.parentNode.insertBefore(next, after.nextSibling);
+        after = next;
+      }
+      /* Last of all, for everyone: browse by genre. A logged-in patron's
+       * opens on their favourite genre, less their own books. */
+      function genres() {
+        return genrePanel(view.reason !== "anonymous" && view.reason !== "unavailable")
+          .then(function (shelf) { if (shelf) { place(shelf); } });
+      }
       /* Only over a list made from the patron's own ratings: a visitor,
        * or a patron with none, has nothing to be "because" of. */
-      if (!view.personal) { return; }
+      if (!view.personal) { return genres(); }
       return becauseRows(LIMIT).then(function (rows) {
-        var after = panel;
         rows.forEach(function (row) {
           if (!row || !row.anchor || !row.results || !row.results.length) { return; }
-          var next = becausePanel(row);
-          after.parentNode.insertBefore(next, after.nextSibling);
-          after = next;
+          place(becausePanel(row));
         });
-        /* Last, under the rows: what readers like this patron liked. */
+        /* Under the rows: what readers like this patron liked. */
         return readersLikeYou(LIMIT).then(function (readersView) {
           if (!readersView) { return; }
           var row = listPanel(readersView);
           row.className += " bookrs-readers";
-          after.parentNode.insertBefore(row, after.nextSibling);
+          place(row);
           if (readersView.has_more) { showMore(row, readersView); }
         });
-      });
+      }).then(genres);
     }).catch(function () { /* the homepage works without us */ });
   }
 
