@@ -1267,6 +1267,61 @@ class _SpaceCache:
 _spaces = _SpaceCache()
 
 
+# --------------------------------------------------------------------
+# A patron's own ratings, as they are now.
+#
+# The platform's copy of the ratings is refreshed by the scheduled read,
+# every 10 minutes (BOOKRS_READ_EVERY): a rating given in between is in
+# Koha but not here yet. The Koha plugin therefore sends, with every
+# request for one patron, that patron's ratings of the last day, read in
+# Koha by Koha's own code (X-BookRS-Recent: "biblionumber:stars:unixtime"
+# joined by commas, newest first). They are laid over the stored copy for
+# this request only and never stored: the read stores them, as before,
+# for the refit and for other patrons' "Readers like you". A rating
+# removed in Koha is seen at the next full read, as before.
+
+RECENT_MAX = 200
+_RECENT = re.compile(r"^(\d{1,12}):([1-5]):(\d{1,12})$")
+
+
+def _parse_recent(header: str | None) -> list[tuple[str, int, float]]:
+    """(biblionumber, stars, unix time) from X-BookRS-Recent; anything
+    not in that form is left out."""
+    out = []
+    for part in (header or "").split(",")[:RECENT_MAX]:
+        m = _RECENT.match(part.strip())
+        if m:
+            out.append((m.group(1), int(m.group(2)), float(m.group(3))))
+    return out
+
+
+def _patron_ratings(conn, source_id: int, patron: str, recent: str | None = None
+                    ) -> list[tuple[int, int, bool]]:
+    """(work_id, stars, reviewed) for this patron, oldest first: the stored
+    ratings with the ones Koha sent laid over them (a new rating added, a
+    changed one changed and dated now)."""
+    rows = conn.execute(
+        "SELECT work_id, rating, reviewed, extract(epoch FROM rated_at) FROM ratings "
+        "WHERE source_id = %s AND patron_ref = %s", (source_id, patron)).fetchall()
+    by_work = {int(w): (int(r), bool(d), float(t)) for w, r, d, t in rows}
+    live = _parse_recent(recent)
+    if live:
+        ids = dict(conn.execute(
+            "SELECT source_record_id, id FROM works WHERE source_id = %s "
+            "AND source_record_id = ANY(%s) AND deleted_at IS NULL",
+            (source_id, [b for b, _, _ in live])).fetchall())
+        for biblionumber, stars, when in live:
+            work = ids.get(biblionumber)
+            if work is None:
+                continue
+            before = by_work.get(int(work))
+            if before is None or before[0] != stars or when > before[2]:
+                by_work[int(work)] = (stars, before[1] if before else False,
+                                      max(when, before[2]) if before else when)
+    ordered = sorted(by_work.items(), key=lambda kv: (kv[1][2], kv[0]))
+    return [(w, r, d) for w, (r, d, _) in ordered]
+
+
 def _authorise_patron(token: str | None, patron: str | None) -> None:
     """The checks every per-patron route makes before reading anything."""
     expected = os.environ.get("BOOKRS_SERVICE_TOKEN", "")
@@ -1288,6 +1343,7 @@ def patron_recommendations(
     offset: int = Query(0, ge=0, lt=LIST_MAX),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
+    x_bookrs_recent: str | None = Header(None),
 ) -> dict:
     """What one patron should read next, from their ratings in the library.
 
@@ -1295,7 +1351,7 @@ def patron_recommendations(
     ``offset`` ("Show more"); ``has_more`` says whether a next page
     exists, up to LIST_MAX books.
     """
-    from bookrs.recommend.personal import METHODS, load_ratings
+    from bookrs.recommend.personal import METHODS
 
     _authorise_patron(x_bookrs_token, x_bookrs_patron)
     # A list made for one person: no shared cache may keep it.
@@ -1307,7 +1363,7 @@ def patron_recommendations(
             raise HTTPException(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
-        ratings = load_ratings(conn, source_id, x_bookrs_patron)
+        ratings = _patron_ratings(conn, source_id, x_bookrs_patron, x_bookrs_recent)
         books, method = _ranked_books(conn, space, ratings, min(offset + limit, LIST_MAX))
         page, more = _page(books, offset, limit)
         page = _best_editions(conn, page, seen=_summaries(conn, [int(r[0]) for r in ratings]))
@@ -1343,6 +1399,7 @@ def patron_because(
     anchors: int = Query(1, ge=1, le=BECAUSE_MAX_ROWS),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
+    x_bookrs_recent: str | None = Header(None),
 ) -> dict:
     """Books like the ones this patron rated highly, most recent first.
 
@@ -1368,12 +1425,12 @@ def patron_because(
 
     rows = []
     with pool.connection() as conn:
-        rated = conn.execute(
-            "SELECT r.work_id, r.rating, w.title, w.authors FROM ratings r "
-            "JOIN works w ON w.id = r.work_id "
-            "WHERE r.source_id = %s AND r.patron_ref = %s AND w.deleted_at IS NULL "
-            "ORDER BY r.rated_at DESC, r.work_id DESC",
-            (source_id, x_bookrs_patron)).fetchall()
+        mine = _patron_ratings(conn, source_id, x_bookrs_patron, x_bookrs_recent)
+        about = {int(w): (t, a) for w, t, a in conn.execute(
+            "SELECT id, title, authors FROM works WHERE id = ANY(%s) AND deleted_at IS NULL",
+            ([w for w, _, _ in mine],)).fetchall()}
+        # Newest first.
+        rated = [(w, r) + about[w] for w, r, _ in reversed(mine) if w in about]
         # Never recommended: every book the patron rated, in any edition.
         rated_works = [SimpleNamespace(title=t, authors=a) for _, _, t, a in rated]
         shown = {_canonical_key(w) for w in rated_works}
@@ -1483,6 +1540,7 @@ def patron_readers_like_you(
     offset: int = Query(0, ge=0, lt=LIST_MAX),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
+    x_bookrs_recent: str | None = Header(None),
 ) -> dict:
     """Books liked by the readers whose taste is closest to this patron's.
 
@@ -1503,13 +1561,12 @@ def patron_readers_like_you(
     """
     from bookrs.recommend.confidence import rating_confidence
     from bookrs.recommend.folding import place_as_trained
-    from bookrs.recommend.personal import load_ratings
 
     _authorise_patron(x_bookrs_token, x_bookrs_patron)
     response.headers["Cache-Control"] = "no-store, private"
 
     with pool.connection() as conn:
-        ratings = load_ratings(conn, source_id, x_bookrs_patron)
+        ratings = _patron_ratings(conn, source_id, x_bookrs_patron, x_bookrs_recent)
         answer = {"readers": 0, "ratings_used": len(ratings), "offset": offset,
                   "has_more": False, "results": []}
         space = _spaces.get(conn, source_id) if ratings else None
@@ -1569,6 +1626,7 @@ def patron_genre(
     offset: int = Query(0, ge=0, lt=LIST_MAX),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
+    x_bookrs_recent: str | None = Header(None),
 ) -> dict:
     """Popular in a genre, for one patron: their favourite unless another
     is asked for, and none of the books they rated, in any edition.
@@ -1584,12 +1642,12 @@ def patron_genre(
     response.headers["Cache-Control"] = "no-store, private"
 
     with pool.connection() as conn:
-        rated = conn.execute(
-            "SELECT r.work_id, r.rating, "
-            "  (SELECT i.collection FROM items i WHERE i.work_id = r.work_id "
-            "   AND i.collection IS NOT NULL AND i.collection <> '' LIMIT 1) "
-            "FROM ratings r WHERE r.source_id = %s AND r.patron_ref = %s",
-            (source_id, x_bookrs_patron)).fetchall()
+        mine = _patron_ratings(conn, source_id, x_bookrs_patron, x_bookrs_recent)
+        shelf = dict(conn.execute(
+            "SELECT DISTINCT ON (work_id) work_id, collection FROM items "
+            "WHERE work_id = ANY(%s) AND collection IS NOT NULL AND collection <> '' "
+            "ORDER BY work_id", ([w for w, _, _ in mine],)).fetchall())
+        rated = [(w, r, shelf.get(w)) for w, r, _ in mine]
         size = {g["name"]: g["books"] for g in _genre_list(conn, source_id)}
         liked = Counter(g for _, stars, g in rated if g and stars >= GENRE_LIKED)
         favourite = None
@@ -1644,6 +1702,7 @@ def patron_search(
                              description="Drop books less close in meaning than this."),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
+    x_bookrs_recent: str | None = Header(None),
 ) -> dict:
     """Search by meaning, reordered by one patron's ratings.
 
@@ -1671,14 +1730,13 @@ def patron_search(
     """
     from bookrs.recommend.confidence import rating_confidence
     from bookrs.recommend.folding import reader_scores
-    from bookrs.recommend.personal import load_ratings
 
     _authorise_patron(x_bookrs_token, x_bookrs_patron)
     response.headers["Cache-Control"] = "no-store, private"
 
     with pool.connection() as conn:
         found = _semantic_candidates(conn, q, PERSONAL_SEARCH_POOL, source_id)
-        ratings = load_ratings(conn, source_id, x_bookrs_patron)
+        ratings = _patron_ratings(conn, source_id, x_bookrs_patron, x_bookrs_recent)
         space = _spaces.get(conn, source_id) if ratings else None
         counts = _edition_counts(conn, found)
         cosine = _catalogue_cosine(conn)

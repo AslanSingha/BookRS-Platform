@@ -690,3 +690,49 @@ class TestWarmStart:
             main.app.state.warm.join(timeout=10)
             assert c.get("/works/popular", params={"source_id": sid}).status_code == 200
             assert _get(c, sid).status_code == 200
+
+
+
+class TestLiveRatings:
+    """A rating given in Koha since the last read, sent by the plugin with
+    the request (X-BookRS-Recent), counts at once and is never stored."""
+
+    def _get(self, client, sid, recent, path="/patrons/me/recommendations", **params):
+        import time
+        return client.get(path, params={"source_id": sid, **params}, headers={
+            "X-BookRS-Token": TOKEN, "X-BookRS-Patron": REF,
+            "X-BookRS-Recent": recent.replace("NOW", str(int(time.time())))})
+
+    def test_a_new_rating_counts_at_once(self, client, library):
+        sid, ids = library
+        d = self._get(client, sid, "105:5:NOW", limit=5).json()
+        assert d["ratings_used"] == 6
+        assert ids[5] not in [w["id"] for w in d["results"]]
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            assert conn.execute("SELECT count(*) FROM ratings WHERE patron_ref = %s",
+                                (REF,)).fetchone()[0] == 5      # nothing stored
+
+    def test_a_changed_rating_counts_as_changed(self, client, library):
+        sid, _ = library
+        d = self._get(client, sid, "100:2:NOW", path="/patrons/me/because").json()
+        assert d["ratings_used"] == 5 and d["liked"] == 4
+
+    def test_the_newest_liked_rating_comes_first(self, client, library):
+        from bookrs.api.main import _patron_ratings
+        sid, ids = library
+        import time
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            mine = _patron_ratings(conn, sid, REF, f"106:4:{int(time.time()) + 5}")
+        assert mine[-1] == (ids[6], 4, False)
+
+    def test_anything_else_in_the_header_is_left_out(self, client, library):
+        sid, _ = library
+        for odd in ("105:9:NOW", "abc", "105;5;NOW", "999999:5:NOW", ""):
+            assert self._get(client, sid, odd, limit=5).json()["ratings_used"] == 5
+
+
+def test_the_header_is_read_strictly():
+    from bookrs.api.main import _parse_recent
+    assert _parse_recent("12:5:1700000000, 13:1:1700000001,x,14:6:1") == [
+        ("12", 5, 1700000000.0), ("13", 1, 1700000001.0)]
+    assert _parse_recent(None) == [] and len(_parse_recent(",".join(["1:5:1"] * 500))) == 200

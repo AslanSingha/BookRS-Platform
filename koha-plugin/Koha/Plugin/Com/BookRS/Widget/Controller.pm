@@ -145,13 +145,14 @@ sub _platform {
 sub _call {
     my ( $platform, $patron, $path, $form ) = @_;
     my $ua = Mojo::UserAgent->new( connect_timeout => 3, inactivity_timeout => 10, request_timeout => 15 );
-    my $tx = $ua->get(
-        "$platform->{api}$path" => {
-            'X-BookRS-Token'  => $platform->{token},
-            'X-BookRS-Patron' => patron_reference( $patron->borrowernumber, $platform->{secret} ),
-            'Accept'          => 'application/json',
-        } => form => { %$form, source_id => $platform->{source} }
+    my %headers = (
+        'X-BookRS-Token'  => $platform->{token},
+        'X-BookRS-Patron' => patron_reference( $patron->borrowernumber, $platform->{secret} ),
+        'Accept'          => 'application/json',
     );
+    my $recent = eval { recent_ratings( $patron->borrowernumber ) } // '';
+    $headers{'X-BookRS-Recent'} = $recent if length $recent;
+    my $tx = $ua->get( "$platform->{api}$path" => \%headers => form => { %$form, source_id => $platform->{source} } );
     my $code = $tx->res->code // 0;
     my $json = $code ? eval { $tx->res->json } : undef;
     my $why  = $code ? undef : ( ( $tx->error // {} )->{message} // 'no response' );
@@ -225,6 +226,23 @@ sub searched {
     }
     $c->res->headers->cache_control('no-store, private');
     return $c->render( status => 200, openapi => { searches => scalar @words, rows => \@out } );
+}
+
+# The patron's own ratings of the last day, newest first, as
+# "biblionumber:stars:unixtime" joined by commas (at most 200). The
+# platform's copy of the ratings is refreshed every 10 minutes; these let
+# a rating given since count on the patron's next page. Read from Koha's
+# own table, by its key (borrowernumber), and never written anywhere.
+sub recent_ratings {
+    my ($borrowernumber) = @_;
+    my $rows = C4::Context->dbh->selectall_arrayref(
+        q{SELECT biblionumber, rating_value, UNIX_TIMESTAMP(timestamp) FROM ratings
+          WHERE borrowernumber = ? AND timestamp >= NOW() - INTERVAL 1 DAY
+          ORDER BY timestamp DESC LIMIT 200},
+        undef, $borrowernumber
+    );
+    return join ',', map { join ':', $_->[0], $_->[1], int( $_->[2] // 0 ) }
+        grep { $_->[1] && $_->[1] =~ /^[1-5]$/ } @{ $rows // [] };
 }
 
 # The patron's catalogue searches, newest first, as Koha described them

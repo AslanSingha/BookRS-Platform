@@ -500,9 +500,13 @@ to be restarted. With the scheduler running:
 2. Log in to the OPAC as them. The homepage shows **Popular in this
    library**, with the note that they have not rated any books yet.
 3. Rate three books with the stars on their record pages.
-4. Read them: `docker compose exec schedule-read python -m bookrs.schedule read --now`,
-   or wait for the next scheduled read. The log reports `3 ratings given
-   or changed`.
+4. Nothing to wait for: with each request the Koha plugin sends the
+   patron's own ratings of the last day, read in Koha, and the platform
+   counts them at once over its stored copy (never storing them). The
+   scheduled read (`docker compose exec schedule-read python -m bookrs.schedule read --now`
+   to run it at once) still stores them, within 10 minutes, for the
+   refit and for other readers' "Readers like you"; its log reports
+   `3 ratings given or changed`.
 5. Reload the homepage: **Recommended for you**, *based on your 3
    ratings so far*, and under it **Because you rated …**: books close
    in subject to the book they most recently gave 4 or 5 stars (one

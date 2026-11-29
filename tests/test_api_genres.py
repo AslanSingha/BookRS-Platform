@@ -127,3 +127,16 @@ def test_only_koha_may_ask(client, library):
     r = client.get("/patrons/me/genre", params={"source_id": sid},
                    headers={"X-BookRS-Token": "wrong", "X-BookRS-Patron": REF})
     assert r.status_code in (401, 403)
+
+
+
+def test_a_live_rating_can_change_the_favourite_genre(client, library):
+    # Two more romance books liked just now: romance (3) passes fantasy (2).
+    import time
+    sid, ids = library
+    now = int(time.time())
+    d = client.get("/patrons/me/genre", params={"source_id": sid}, headers={
+        "X-BookRS-Token": TOKEN, "X-BookRS-Patron": REF,
+        "X-BookRS-Recent": f"5:5:{now},9:4:{now}"}).json()
+    assert d["favourite"] == {"name": "romance", "liked": 3} and d["ratings_used"] == 6
+    assert [w["title"] for w in d["results"]] == []          # every romance book rated

@@ -96,7 +96,9 @@ def results():
             ["perl", str(SCRIPT)], capture_output=True, text=True, timeout=120,
             env={**os.environ, "BOOKRS_TEST_API": f"http://127.0.0.1:{port}/",
                  "BOOKRS_TEST_TOKEN": TOKEN, "BOOKRS_TEST_SECRET": SECRET,
-                 "BOOKRS_TEST_SOURCE": str(sid), "BOOKRS_TEST_BORROWER": str(BORROWER)})
+                 "BOOKRS_TEST_SOURCE": str(sid), "BOOKRS_TEST_BORROWER": str(BORROWER),
+                 # A rating given in Koha since the last read: book 500, 5 stars.
+                 "BOOKRS_TEST_LIVE": f"500:5:{int(time.time()) + 5}"})
     finally:
         server.terminate()
         server.wait(10)
@@ -320,6 +322,15 @@ def test_the_page_is_told_about_the_searched_route_too(results):
     off = results[0]["opac_js_not_personal"]["attrs"]
     assert on["data-patron-searched-route"] == "/api/v1/contrib/bookrs/searched"
     assert "data-patron-searched-route" not in off
+
+
+def test_a_rating_not_yet_read_counts_at_once(results):
+    """The plugin sent the patron's ratings of the last day from Koha; the
+    platform counted the one it had not read yet (4 stored + 1)."""
+    r = results[0]["live_rating"]
+    assert r["status"] == 200, r
+    assert r["body"]["ratings_used"] == 5
+    assert results[0]["patron"]["body"]["ratings_used"] == 4
 
 
 def test_show_more_pages_through_koha(results):

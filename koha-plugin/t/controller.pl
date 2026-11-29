@@ -42,9 +42,12 @@ get '/searched'        => sub { Koha::Plugin::Com::BookRS::Widget::Controller::s
 # Koha's search_history, as recent_searches reads it, newest first: a
 # repeat, a search too short to mean anything, and an advanced search.
 our @HISTORY;
+# And Koha's ratings table, as recent_ratings reads it: none by default.
+our $RECENT = '';
 {
     no warnings 'redefine';
     *Koha::Plugin::Com::BookRS::Widget::Controller::recent_searches = sub { @HISTORY };
+    *Koha::Plugin::Com::BookRS::Widget::Controller::recent_ratings  = sub { $RECENT };
 }
 
 my $t = Test::Mojo->new;
@@ -107,6 +110,9 @@ scenario( 'searched_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORR
     '?rows=9&limit=2', '/searched' );
 @HISTORY = ();
 scenario( 'searched_nothing', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '', '/searched' );
+$RECENT = $ENV{BOOKRS_TEST_LIVE} // '';
+scenario( 'live_rating', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?limit=3' );
+$RECENT = '';
 scenario( 'platform_down', { %$good, internal_api_url => 'http://127.0.0.1:9' }, { 'X-Test-Borrower' => 1 } );
 
 # What the plugin writes into every OPAC page, configured and not.
