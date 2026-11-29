@@ -35,6 +35,7 @@ under sub {
 get '/recommendations' => sub { Koha::Plugin::Com::BookRS::Widget::Controller::recommendations(shift) };
 get '/search'          => sub { Koha::Plugin::Com::BookRS::Widget::Controller::search(shift) };
 get '/because'         => sub { Koha::Plugin::Com::BookRS::Widget::Controller::because(shift) };
+get '/readers-like-you' => sub { Koha::Plugin::Com::BookRS::Widget::Controller::readers_like_you(shift) };
 
 my $t = Test::Mojo->new;
 app->log->level('fatal');
@@ -75,6 +76,9 @@ scenario( 'search_no_words', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORR
 scenario( 'because_anonymous', $good, {}, '', '/because' );
 scenario( 'because_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
     '?limit=2&anchors=9', '/because' );
+scenario( 'readers_anonymous', $good, {}, '', '/readers-like-you' );
+scenario( 'readers_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?limit=99&offset=3', '/readers-like-you' );
 scenario( 'platform_down', { %$good, internal_api_url => 'http://127.0.0.1:9' }, { 'X-Test-Borrower' => 1 } );
 
 # What the plugin writes into every OPAC page, configured and not.

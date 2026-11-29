@@ -26,13 +26,16 @@ from bookrs.recommend.confidence import rating_confidence
 log = logging.getLogger(__name__)
 
 
-def load_ratings(conn: psycopg.Connection, source_id: int | None = None
+def load_ratings(conn: psycopg.Connection, source_id: int | None = None,
+                 refs: list | None = None
                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """(patron index, work id, rating, reviewed) for every stored rating.
 
-    Patrons are returned as indices, never as references: training needs
-    to know that two ratings belong to the same person and nothing else
-    about them.
+    Patrons are returned as indices: training needs to know that two
+    ratings belong to the same person and nothing else about them.
+    ``refs``, when given, is filled with each index's patron reference
+    (the opaque keyed hash the ratings are stored under), for the one
+    caller that stores readers' vectors.
     """
     where = "" if source_id is None else f"WHERE source_id = {int(source_id)}"
     n = conn.execute(f"SELECT count(*) FROM ratings {where}").fetchone()[0]
@@ -51,13 +54,18 @@ def load_ratings(conn: psycopg.Connection, source_id: int | None = None
                 u[k] = index.setdefault(ref, len(index))
                 w[k], r[k], d[k] = int(work), int(rating), reviewed == "t"
                 k += 1
+    if refs is not None:
+        refs[:] = list(index)
     return u[:k], w[:k], r[:k], d[:k]
 
 
 def build_rating_matrix(u: np.ndarray, w: np.ndarray, r: np.ndarray,
-                        d: np.ndarray, params: ALSParams
+                        d: np.ndarray, params: ALSParams, patrons_out: list | None = None
                         ) -> tuple[csr_matrix, list[int], TrainingStats]:
     """Confidence-weighted patron-by-work matrix, thin rows and columns removed.
+
+    ``patrons_out``, when given, is filled with the patron index (as from
+    ``load_ratings``) of each row.
 
     The same two floors as the loan path, applied until nothing more
     falls: a work rated by one patron has no co-occurrence to learn
@@ -80,6 +88,8 @@ def build_rating_matrix(u: np.ndarray, w: np.ndarray, r: np.ndarray,
 
     works, cols = np.unique(w[keep], return_inverse=True)
     patrons, rows = np.unique(u[keep], return_inverse=True)
+    if patrons_out is not None:
+        patrons_out[:] = [int(p) for p in patrons]
     conf = rating_confidence(r[keep], d[keep]).astype(np.float32)
     matrix = csr_matrix((conf, (rows, cols)), shape=(len(patrons), len(works)))
     stats = TrainingStats(

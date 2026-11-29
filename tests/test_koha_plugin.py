@@ -220,7 +220,8 @@ def test_because_passes_the_patron_through_and_clamps_the_rows(results):
 
 
 def test_every_route_resolves(results):
-    assert results[0]["routes"]["every"] == {"/recommendations": 1, "/search": 1, "/because": 1}
+    assert results[0]["routes"]["every"] == {"/recommendations": 1, "/search": 1, "/because": 1,
+                                             "/readers-like-you": 1}
 
 
 def test_the_page_is_told_about_the_because_route_too(results):
@@ -228,6 +229,29 @@ def test_the_page_is_told_about_the_because_route_too(results):
     off = results[0]["opac_js_not_personal"]["attrs"]
     assert on["data-patron-because-route"] == "/api/v1/contrib/bookrs/because"
     assert "data-patron-because-route" not in off
+
+
+def test_readers_like_you_needs_a_logged_in_patron(results):
+    r = results[0]["readers_anonymous"]
+    assert r["status"] == 401 and "Log in" in r["body"]["error"]
+
+
+def test_readers_like_you_passes_the_patron_and_the_page_through(results):
+    """The platform found the patron's four ratings through the Perl hash
+    and was asked for the page clamped to 24 books from the fourth; this
+    library has no readers' vectors stored, so the list is empty."""
+    r = results[0]["readers_patron"]
+    assert r["status"] == 200, r
+    assert r["body"]["ratings_used"] == 4 and r["body"]["offset"] == 3
+    assert r["body"]["results"] == []
+    assert r["cache_control"] == "no-store, private"
+
+
+def test_the_page_is_told_about_the_readers_route_too(results):
+    on = results[0]["opac_js_configured"]["attrs"]
+    off = results[0]["opac_js_not_personal"]["attrs"]
+    assert on["data-patron-readers-route"] == "/api/v1/contrib/bookrs/readers-like-you"
+    assert "data-patron-readers-route" not in off
 
 
 def test_show_more_pages_through_koha(results):

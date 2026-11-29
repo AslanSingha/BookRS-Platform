@@ -246,6 +246,27 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ON work_factors (trained_at)",
         ),
     ),
+    Migration(
+        version=10,
+        description="patron_factors: each reader's vector from the last refit",
+        statements=(
+            # For "Readers like you also liked": the readers whose taste is
+            # closest to a patron's. Written by the refit with the work
+            # factors, in the same transaction, so the two are always from
+            # one fit. The vector is unit length, 4-byte little-endian
+            # floats: 512 bytes for k = 128, 341 MB held for 666,087 readers.
+            # patron_ref is the opaque keyed hash the ratings are stored
+            # under; nothing here identifies anyone.
+            """CREATE TABLE IF NOT EXISTS patron_factors (
+                source_id   INTEGER     NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                patron_ref  VARCHAR(64) NOT NULL,
+                vector      BYTEA       NOT NULL,
+                n_ratings   INTEGER     NOT NULL,
+                trained_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (source_id, patron_ref)
+            )""",
+        ),
+    ),
 )
 
 _LEDGER = """

@@ -236,6 +236,12 @@ def fit_factors(matrix: csr_matrix, params: ALSParams) -> np.ndarray:
     during training, against these factors and not their normalised
     form.
     """
+    return fit_model(matrix, params)[0]
+
+
+def fit_model(matrix: csr_matrix, params: ALSParams) -> tuple[np.ndarray, np.ndarray]:
+    """Fit ALS and return (item factors, reader factors), both as fitted.
+    Reader factors are one row per row of ``matrix``."""
     from implicit.als import AlternatingLeastSquares
 
     # implicit expects users on rows for fit(); item factors come back
@@ -252,7 +258,8 @@ def fit_factors(matrix: csr_matrix, params: ALSParams) -> np.ndarray:
         random_state=params.seed,
     )
     model.fit(matrix, show_progress=False)
-    return np.asarray(model.item_factors, dtype=np.float32)
+    return (np.asarray(model.item_factors, dtype=np.float32),
+            np.asarray(model.user_factors, dtype=np.float32))
 
 
 def normalise(factors: np.ndarray) -> np.ndarray:

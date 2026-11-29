@@ -95,6 +95,7 @@ writes to Koha: it loads the UCSD test data).
 | `GET /patrons/me/recommendations` | a patron's list, asked by Koha's plugin on their behalf |
 | `GET /patrons/me/search` | a patron's search by meaning, reordered by their ratings |
 | `GET /patrons/me/because` | rows of books like the ones a patron rated highly, asked the same way |
+| `GET /patrons/me/readers-like-you` | books liked by the 50 readers closest to a patron in taste, asked the same way |
 | `GET /works/{id}/similar` | similar books, with the signal behind each |
 | `GET /works/popular` | the most-rated books |
 | `GET /search/semantic` | free-text search by meaning, with a score floor |
@@ -108,8 +109,8 @@ writes to Koha: it loads the UCSD test data).
 ## Not yet built
 
 - **The thesis's other homepage sections:** Trending Now, Because you
-  searched, Readers like you, Popular in your favourite genre; and
-  browsing by genre. (Because you rated is built.)
+  searched, Popular in your favourite genre; and browsing by genre.
+  (Because you rated and Readers like you are built.)
 - **New books nobody has rated** get no ALS signal; only content can
   place them (`bookrs.evaluation.newbooks`: 18 times better than random
   on the full catalogue, but rarely the exact book).
@@ -500,8 +501,15 @@ to be restarted. With the scheduler running:
 5. Reload the homepage: **Recommended for you**, *based on your 3
    ratings so far*, and under it **Because you rated …**: books close
    in subject to the books they most recently gave 4 or 5 stars, one
-   row per book (two at most). No refit happened: a patron's place
-   among the books is computed from their ratings at each request.
+   row per book (two at most), and last **Readers like you also
+   liked**: books rated 4 or 5 stars by the 50 readers whose ratings
+   are closest to theirs, each marked with how many of them liked it
+   (two at least). No refit happened: a patron's place among the books,
+   and among the readers, is computed from their ratings at each
+   request. Readers' vectors are stored by the refit (`patron_factors`;
+   the API holds those of readers with 5 or more ratings, at most 341 MB
+   for 666,087 readers); until the first refit after migration 10 that
+   row is not shown.
    The *More recommended for you* page shows 24 books, and **Show more**
    adds the next 24 in place, up to 200.
 6. Rate two more and read again: the list changes, and from five

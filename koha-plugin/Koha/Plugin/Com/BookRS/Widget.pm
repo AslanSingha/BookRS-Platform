@@ -13,7 +13,7 @@ use base qw(Koha::Plugins::Base);
 use C4::Context;
 use Koha::ContentSecurityPolicy;
 
-our $VERSION = "0.6.0";
+our $VERSION = "0.7.0";
 
 our $metadata = {
     name            => 'BookRS recommendations',
@@ -159,6 +159,7 @@ sub opac_js {
         push @attrs, 'data-patron-route'        => '/api/v1/contrib/bookrs/recommendations';
         push @attrs, 'data-patron-search-route' => '/api/v1/contrib/bookrs/search';
         push @attrs, 'data-patron-because-route' => '/api/v1/contrib/bookrs/because';
+        push @attrs, 'data-patron-readers-route' => '/api/v1/contrib/bookrs/readers-like-you';
     }
     for my $pair ( [ for_you_url => 'data-for-you-url' ], [ semantic_url => 'data-semantic-url' ] ) {
         my $v = $self->retrieve_data( $pair->[0] ) // '';

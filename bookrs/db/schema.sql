@@ -390,6 +390,17 @@ CREATE INDEX work_factors_version_idx ON work_factors (factoriser_version);
 -- The latest refit, which the API checks for (migration 9).
 CREATE INDEX work_factors_trained_at_idx ON work_factors (trained_at);
 
+-- Each reader's vector from the last refit (migration 10), for "Readers
+-- like you also liked". Unit length, 4-byte little-endian floats.
+CREATE TABLE patron_factors (
+    source_id   INTEGER     NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    patron_ref  VARCHAR(64) NOT NULL,
+    vector      BYTEA       NOT NULL,
+    n_ratings   INTEGER     NOT NULL,
+    trained_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, patron_ref)
+);
+
 -- ---------------------------------------------------------------------
 -- job_runs: what the built-in scheduler ran (bookrs/schedule.py).
 --

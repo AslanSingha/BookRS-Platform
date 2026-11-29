@@ -303,6 +303,16 @@ def place_reader(confidences: Mapping[int, float], space: FactorSpace,
     return _solve(known, space, regularization, full), "full" if full else "few"
 
 
+def place_as_trained(confidences: Mapping[int, float], space: FactorSpace,
+                     regularization: float = 0.1) -> np.ndarray | None:
+    """A reader's vector by the whole-catalogue solve, however few their
+    ratings: the solve ALS made for every reader it trained on, so the
+    result compares with their stored vectors (``patron_factors``).
+    None for a reader with nothing usable."""
+    known = _known(confidences, space)
+    return _solve(known, space, regularization, True) if known else None
+
+
 def _unit(x: np.ndarray) -> np.ndarray:
     """Rescaled to 0-1, as the evaluation's blend does (thesis._unit)."""
     lo, hi = float(x.min()), float(x.max())

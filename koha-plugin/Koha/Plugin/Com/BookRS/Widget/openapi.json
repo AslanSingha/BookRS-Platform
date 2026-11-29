@@ -289,5 +289,103 @@
         }
       }
     }
+  },
+  "/readers-like-you": {
+    "get": {
+      "x-mojo-to": "Com::BookRS::Widget::Controller#readers_like_you",
+      "operationId": "bookrsReadersLikeYou",
+      "tags": [
+        "bookrs"
+      ],
+      "summary": "Books liked by the readers whose taste is closest to the logged-in patron's",
+      "description": "The 50 readers whose rating patterns are closest to the patron's, and the books at least two of them rated 4 or 5 stars, most-liked first; no book the patron rated, in any edition. Each book carries liked_by, how many of those readers liked it. Identity as for /recommendations: from Koha's own authentication, never from the browser.",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "description": "How many books to return (default 6)."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199,
+          "description": "How many books of the list to skip: the next page, for \"Show more\" (default 0)."
+        }
+      ],
+      "produces": [
+        "application/json"
+      ],
+      "responses": {
+        "200": {
+          "description": "Books, each with how many readers like the patron liked it",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "readers": {
+                "type": "integer"
+              },
+              "ratings_used": {
+                "type": "integer"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "has_more": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "400": {
+          "description": "Bad request",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "401": {
+          "description": "Not logged in",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "500": {
+          "description": "Internal error",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "502": {
+          "description": "BookRS-Platform could not answer",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "503": {
+          "description": "Not configured, or no model yet",
+          "schema": {
+            "type": "object"
+          }
+        }
+      }
+    }
   }
 }

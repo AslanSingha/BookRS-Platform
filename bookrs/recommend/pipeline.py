@@ -13,7 +13,7 @@ from bookrs.recommend.als import (
     ALSParams,
     TrainingStats,
     build_matrix,
-    fit_factors,
+    fit_model,
     load_interactions,
     normalise,
 )
@@ -47,12 +47,14 @@ def factorise(conn: psycopg.Connection, params: ALSParams | None = None,
     if signal == "ratings":
         from bookrs.recommend.ratings import build_rating_matrix, load_ratings
 
-        u, w, r, d = load_ratings(conn, source_id)
+        refs: list[str] = []
+        u, w, r, d = load_ratings(conn, source_id, refs)
         if not len(u):
             raise ValueError(
                 "No ratings stored. Read them from the library first "
                 "(bookrs.ingestion.direct).")
-        matrix, works, stats = build_rating_matrix(u, w, r, d, params)
+        rows: list[int] = []
+        matrix, works, stats = build_rating_matrix(u, w, r, d, params, rows)
     else:
         interactions = load_interactions(conn, source_id)
         if not interactions:
@@ -66,7 +68,7 @@ def factorise(conn: psycopg.Connection, params: ALSParams | None = None,
              matrix.shape[0], matrix.shape[1], matrix.nnz, stats.density)
 
     started = time.monotonic()
-    raw = fit_factors(matrix, params)
+    raw, readers = fit_model(matrix, params)
     factors = normalise(raw)
     stats.seconds = time.monotonic() - started
 
@@ -94,6 +96,22 @@ def factorise(conn: psycopg.Connection, params: ALSParams | None = None,
             """,
             payload,
         )
+        # Each reader's vector too, for "Readers like you": the readers whose
+        # taste is closest to a patron's. One library at a time, as the
+        # scheduled refit runs; a refit over every library at once has no
+        # one library to file them under, and keeps none.
+        cur.execute("DELETE FROM patron_factors"
+                    + ("" if source_id is None else " WHERE source_id = %s"),
+                    () if source_id is None else (source_id,))
+        if signal == "ratings" and source_id is not None:
+            unit = normalise(readers)
+            per_reader = np.diff(matrix.indptr)
+            with cur.copy("COPY patron_factors (source_id, patron_ref, vector, n_ratings) "
+                          "FROM STDIN") as copy:
+                for row, patron in enumerate(rows):
+                    copy.write_row((source_id, refs[patron],
+                                    unit[row].astype("<f4").tobytes(), int(per_reader[row])))
+            log.info("stored %d readers' vectors", len(rows))
     conn.commit()
 
     log.info("stored %d work factors in %.1fs", len(payload), stats.seconds)

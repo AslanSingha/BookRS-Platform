@@ -92,6 +92,9 @@
    * row for each of their most recently liked books. */
   var PATRON_BECAUSE_ROUTE = script.getAttribute("data-patron-because-route") || "";
   var BECAUSE_ROWS = parseInt(script.getAttribute("data-because-rows") || "2", 10);
+  /* Same rules again: books liked by the readers whose ratings are
+   * closest to the patron's. */
+  var PATRON_READERS_ROUTE = script.getAttribute("data-patron-readers-route") || "";
   var FOR_YOU_URL = script.getAttribute("data-for-you-url") || "";
   var SEMANTIC_URL = script.getAttribute("data-semantic-url") || "";
   /* Lower than data-min-score on purpose: there the suggestions are
@@ -145,6 +148,12 @@
     var backed = work.signal === "hybrid" ? readers(evidence) : null;
     if (backed) {
       item.appendChild(element("span", "bookrs-signal", backed.marker));
+    }
+    /* How many of the readers like this patron liked it: the one fact
+     * "Readers like you also liked" stands on. */
+    if (work.liked_by) {
+      item.appendChild(element("span", "bookrs-signal",
+        "Liked by " + work.liked_by + " readers like you"));
     }
 
     /* Availability comes from the last catalogue sync, not a live
@@ -537,6 +546,35 @@
     return panel;
   }
 
+  /* Books liked by the readers closest to the patron in taste, asked of
+   * Koha with the patron's session. Resolves to a view like
+   * personalOrPopular's (with next() for "Show more"), or to null on any
+   * failure or an empty list: the homepage stands without it. */
+  function readersLikeYou(limit) {
+    if (!PATRON_READERS_ROUTE) { return Promise.resolve(null); }
+    function ask(offset) {
+      return fetch(PATRON_READERS_ROUTE + "?limit=" + limit + (offset ? "&offset=" + offset : ""), {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      }).then(function (r) {
+        if (!r.ok) { throw new Error("HTTP " + r.status); }
+        return r.json();
+      });
+    }
+    return ask(0).then(function (data) {
+      if (!data || !data.results || !data.results.length) { return null; }
+      return { personal: true, heading: "Readers like you also liked",
+               note: "Books rated 4 or 5 stars by the " + data.readers
+                   + " readers whose ratings are closest to yours.",
+               results: data.results, has_more: !!data.has_more,
+               next: function (offset) {
+                 return ask(offset).then(function (page) {
+                   return { results: (page && page.results) || [], has_more: !!(page && page.has_more) };
+                 });
+               } };
+    }, function () { return null; });
+  }
+
   function isHomePage() {
     var path = window.location.pathname;
     return path === "/" || /\/opac-main\.pl$/.test(path);
@@ -568,6 +606,14 @@
           var next = becausePanel(row);
           after.parentNode.insertBefore(next, after.nextSibling);
           after = next;
+        });
+        /* Last, under the rows: what readers like this patron liked. */
+        return readersLikeYou(LIMIT).then(function (readersView) {
+          if (!readersView) { return; }
+          var row = listPanel(readersView);
+          row.className += " bookrs-readers";
+          after.parentNode.insertBefore(row, after.nextSibling);
+          if (readersView.has_more) { showMore(row, readersView); }
         });
       });
     }).catch(function () { /* the homepage works without us */ });

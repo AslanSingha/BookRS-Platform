@@ -129,6 +129,11 @@ def _warm_caches() -> None:
                      len(sources), time.monotonic() - step)
 
             step = time.monotonic()
+            for source_id in sources:
+                _readers.get(conn, source_id)
+            log.info("warm: readers' vectors in %.1fs", time.monotonic() - step)
+
+            step = time.monotonic()
             queries.FACTORS.get(conn)
             log.info("warm: similar-books factors in %.1fs", time.monotonic() - step)
 
@@ -1196,6 +1201,149 @@ def patron_because(
         "liked": sum(1 for _, stars, _, _ in rated if stars >= BECAUSE_LIKED),
         "rows": rows,
     }
+
+
+# "Readers like you also liked": the READERS_LIKE_YOU readers whose taste
+# vectors are closest to the patron's, and the books they rated
+# READERS_LIKED stars or more. A book needs READERS_AGREE of them: one
+# reader's liking is that reader's, not a pattern.
+READERS_LIKE_YOU = 50
+READERS_LIKED = 4
+READERS_AGREE = 2
+# A reader counts as one "like you" only with this many ratings: two or
+# three ratings of bestsellers can sit very close to anyone's taste and
+# leave nothing new to like.
+READERS_MIN_RATINGS = 5
+
+
+class _ReaderCache:
+    """Each library's readers' vectors (patron_factors), loaded once per
+    refit: 666,087 readers of 128 numbers, 341 MB, are not read per
+    request. The refit writes them in the same transaction as the work
+    factors, so the factor space's stamp says when to load them again."""
+
+    def __init__(self) -> None:
+        self._held: dict[int, tuple[tuple, object]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, conn: psycopg.Connection, source_id: int):
+        stamp = _spaces._stamp
+        cached = self._held.get(source_id)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        with self._lock:
+            cached = self._held.get(source_id)
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
+            # Counted first and filled in place: a list of 666,087 small byte
+            # strings joined afterwards would hold the vectors three times.
+            n, k = conn.execute(
+                "SELECT count(*), max(length(vector)) / 4 FROM patron_factors "
+                "WHERE source_id = %s AND n_ratings >= %s",
+                (source_id, READERS_MIN_RATINGS)).fetchone()
+            held = None
+            if n:
+                matrix = np.zeros((n, int(k)), dtype=np.float32)
+                refs = []
+                with conn.transaction(), conn.cursor("bookrs_readers") as cur:
+                    cur.itersize = 50_000
+                    cur.execute("SELECT patron_ref, vector FROM patron_factors "
+                                "WHERE source_id = %s AND n_ratings >= %s",
+                                (source_id, READERS_MIN_RATINGS))
+                    for i, (ref, vector) in enumerate(cur):
+                        if i == n:              # rows written since the count
+                            break
+                        refs.append(ref)
+                        matrix[i] = np.frombuffer(vector, dtype="<f4")
+                matrix = matrix[:len(refs)]
+                held = (np.array(refs, dtype=f"S{max(len(r) for r in refs)}"), matrix)
+                log.info("readers' vectors for library %d: %d readers, k = %d",
+                         source_id, len(refs), int(k))
+            self._held[source_id] = (stamp, held)
+            return held
+
+
+_readers = _ReaderCache()
+
+
+@app.get("/patrons/me/readers-like-you", include_in_schema=False)
+def patron_readers_like_you(
+    response: Response,
+    source_id: int = Query(..., ge=1),
+    limit: int = Query(6, ge=1, le=24),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
+    x_bookrs_token: str | None = Header(None),
+    x_bookrs_patron: str | None = Header(None),
+) -> dict:
+    """Books liked by the readers whose taste is closest to this patron's.
+
+    The patron is placed from their ratings by the whole-catalogue solve,
+    the one ALS made for every reader it trained on, so the result is
+    comparable with those readers' stored vectors (patron_factors). The
+    READERS_LIKE_YOU closest by cosine, the patron left out, among readers
+    with READERS_MIN_RATINGS ratings or more, are "readers like you". Their ratings of READERS_LIKED stars or more are counted
+    per book; a book counts once at least READERS_AGREE of them liked it,
+    and the list is ordered by how many did (ties: by how close they
+    are). Every book the patron rated is left out, in any edition; one
+    record per book; paged like the recommendations.
+
+    ``liked_by`` on each book is that count, so a page can say "liked by
+    7 of 50 readers like you". A patron with no ratings, or a library
+    with no stored readers' vectors (a refit before migration 10), gets
+    an empty list.
+    """
+    from bookrs.recommend.confidence import rating_confidence
+    from bookrs.recommend.folding import place_as_trained
+    from bookrs.recommend.personal import load_ratings
+
+    _authorise_patron(x_bookrs_token, x_bookrs_patron)
+    response.headers["Cache-Control"] = "no-store, private"
+
+    with pool.connection() as conn:
+        ratings = load_ratings(conn, source_id, x_bookrs_patron)
+        answer = {"readers": 0, "ratings_used": len(ratings), "offset": offset,
+                  "has_more": False, "results": []}
+        space = _spaces.get(conn, source_id) if ratings else None
+        held = _readers.get(conn, source_id) if space is not None else None
+        if held is None:
+            return answer
+        x = place_as_trained({int(w): float(rating_confidence(r, 1.0 if d else 0.0))
+                              for w, r, d in ratings}, space)
+        if x is None or not np.linalg.norm(x):
+            return answer
+        refs, matrix = held
+        closeness = matrix @ (x / np.linalg.norm(x)).astype(np.float32)
+        closeness[refs == x_bookrs_patron.encode()] = -np.inf
+        k = min(READERS_LIKE_YOU, int(np.isfinite(closeness).sum()))
+        if k <= 0:
+            return answer
+        top = np.argpartition(-closeness, k - 1)[:k]
+        near = {refs[i].decode(): float(closeness[i]) for i in top}
+
+        liked: dict[int, list] = {}
+        for ref, work_id in conn.execute(
+                "SELECT patron_ref, work_id FROM ratings WHERE source_id = %s "
+                "AND patron_ref = ANY(%s) AND rating >= %s",
+                (source_id, list(near), READERS_LIKED)):
+            liked.setdefault(int(work_id), []).append(near[ref])
+        rated_ids = [int(w) for w, _, _ in ratings]
+        own = set(rated_ids)
+        ranked = sorted(((len(v), sum(v), w) for w, v in liked.items()
+                         if len(v) >= READERS_AGREE and w not in own), reverse=True)
+        ranked = ranked[:2 * LIST_MAX + 50]
+        cosine = _catalogue_cosine(conn)
+        rated = _summaries(conn, rated_ids)
+        # The score carries the count, so it stays with the book through
+        # the choice of edition.
+        found = _summaries(conn, [w for _, _, w in ranked], {w: float(n) for n, _, w in ranked})
+        books = _one_per_work(found, cosine, seen=rated)
+        page, more = _page(books, offset, limit)
+        page = _best_editions(conn, page, cosine, seen=rated)
+
+    answer.update(readers=len(near), has_more=more, results=[
+        {key: value for key, value in _summary(w).items() if key != "score"}
+        | {"liked_by": int(w.score)} for w in page])
+    return answer
 
 
 # How many of the closest books by meaning a patron's taste may reorder.

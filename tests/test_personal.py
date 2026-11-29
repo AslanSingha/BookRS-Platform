@@ -281,6 +281,15 @@ class TestAgainstTheDatabase:
             assert normalise(np.array([raw], dtype=np.float32))[0] == \
                 pytest.approx(np.array(vector), abs=1e-5)
 
+        # Each reader's vector, unit length, filed under the library, for
+        # "Readers like you".
+        readers = conn.execute("SELECT patron_ref, vector, n_ratings FROM patron_factors "
+                               "WHERE source_id = %s", (sid,)).fetchall()
+        assert sorted(r[0] for r in readers) == sorted(f"p{p}" for p in range(120))
+        for _, vector, n in readers:
+            v = np.frombuffer(bytes(vector), dtype="<f4")
+            assert len(v) == 8 and n == 5 and np.linalg.norm(v) == pytest.approx(1.0, abs=1e-5)
+
         # And the stored factors place a new reader in the right group.
         for k, w in enumerate(works[8:14]):
             conn.execute("INSERT INTO ratings (source_id, patron_ref, work_id, rating) "

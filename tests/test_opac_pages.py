@@ -544,3 +544,70 @@ class TestLinks:
         assert [r["url"] for r in out["requests"]] == [
             f"{API}/works/by-record-id/7?source_id=54", f"{API}/works/3/similar?limit=6"]
         assert titles(out["body"]) == ["Sim"]
+
+
+READERS = "/api/v1/contrib/bookrs/readers-like-you"
+
+
+def readers_page(*titles, start=900, more=False, readers=50):
+    return {"status": 200, "body": {"readers": readers, "ratings_used": 40, "offset": 0,
+                                    "has_more": more, "results": [
+        {"title": t, "authors": [f"Author of {t}"], "biblionumber": str(start + i),
+         "liked_by": 9 - i} for i, t in enumerate(titles)]}}
+
+
+class TestReadersLikeYou:
+    def _run(self, readers, clicks=(), **kw):
+        return run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                   patron_readers_route=READERS, clicks=list(clicks),
+                   routes={ROUTE: personal(), BECAUSE: TestBecauseYouRated.ROWS,
+                           **readers, **POPULAR}, **kw)
+
+    def test_last_under_the_because_rows(self):
+        out = self._run({READERS: readers_page("Liked A", "Liked B")})
+        main = find(out["body"], cls="maincontent")[0]
+        heads = [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:4]]
+        assert heads == ["Recommended for you", "Because you rated The Hobbit",
+                         "Because you rated Dune", "Readers like you also liked"]
+        assert main["children"][4]["id"] == "news"
+        row = main["children"][3]
+        assert titles(row) == ["Liked A", "Liked B"]
+        assert text(find(row, cls="bookrs-note")[0]) == (
+            "Books rated 4 or 5 stars by the 50 readers whose ratings are closest to yours.")
+        assert [text(s) for s in find(row, cls="bookrs-signal")] == [
+            "Liked by 9 readers like you", "Liked by 8 readers like you"]
+
+    def test_asked_of_koha_with_the_session(self):
+        out = self._run({READERS: readers_page("Liked A")})
+        asked = [r for r in out["requests"] if READERS in r["url"]]
+        assert [r["url"] for r in asked] == [READERS + "?limit=6"]
+        assert asked[0]["credentials"] == "same-origin"
+
+    def test_show_more_pages_through_koha(self):
+        out = self._run({READERS: readers_page("Liked A", more=True),
+                         READERS + "?limit=6&offset=1": readers_page("Liked B", start=901)},
+                        clicks=("bookrs-show-more",))
+        row = find(out["body"], cls="bookrs-readers")[0]
+        assert titles(row) == ["Liked A", "Liked B"]
+        assert not find(row, cls="bookrs-show-more")
+
+    def test_an_empty_list_or_a_failure_shows_no_row(self):
+        for answer in (readers_page(), {"status": 502, "body": {}}, {"network_error": True}):
+            out = self._run({READERS: answer})
+            heads = [text(find(p, cls="bookrs-heading")[0])
+                     for p in find(out["body"], cls="bookrs-panel")]
+            assert heads == ["Recommended for you", "Because you rated The Hobbit",
+                             "Because you rated Dune"]
+
+    def test_a_visitor_or_an_unrated_patron_is_never_asked(self):
+        for main_route in ({"status": 401, "body": {}}, personal("none", 0)):
+            out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_readers_route=READERS,
+                      routes={ROUTE: main_route, READERS: readers_page("Liked A"), **POPULAR})
+            assert not any(READERS in r["url"] for r in out["requests"])
+
+    def test_without_the_because_rows_it_follows_the_patrons_list(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_readers_route=READERS,
+                  routes={ROUTE: personal(), READERS: readers_page("Liked A"), **POPULAR})
+        main = find(out["body"], cls="maincontent")[0]
+        assert [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:2]] == [
+            "Recommended for you", "Readers like you also liked"]
