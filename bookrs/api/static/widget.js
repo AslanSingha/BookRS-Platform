@@ -247,7 +247,8 @@
       ".bookrs-search-input{flex:1 1 18em;padding:.45em .6em;font-size:1em}",
       ".bookrs-offer{margin:.5em 0;font-size:.95em}",
       ".bookrs-count{margin:.8em 0 .3em;font-size:.85em;color:#555}",
-      ".bookrs-show-more{padding:.45em 1.2em;font-size:.95em;cursor:pointer}",
+      ".bookrs-buttons{display:flex;gap:.5em;flex-wrap:wrap}",
+      ".bookrs-show-more,.bookrs-show-less{padding:.45em 1.2em;font-size:.95em;cursor:pointer}",
       ".bookrs-genre-bar{display:flex;flex-wrap:wrap;gap:.4em;margin:0 0 .9em}",
       ".bookrs-genre{padding:.3em .8em;font-size:.88em;border:1px solid #ccc;border-radius:1em;",
       "  background:#fff;cursor:pointer}",
@@ -467,22 +468,41 @@
   /* "Show more" under a list that has a next page: each press adds the
    * next page to the same list, in place, until there is no more or
    * LIST_MAX books are shown. A book already on the page is not added
-   * twice (a rating given meanwhile can shift the list). */
+   * twice (a rating given meanwhile can shift the list). Once more than
+   * the first page is shown, "Show less" puts the list back to its first
+   * page and scrolls to its top. */
   function showMore(panel, view) {
     var list = childWithClass(panel, "bookrs-list");
     var credit = childWithClass(panel, "bookrs-credit");
-    var seen = {};
-    view.results.forEach(function (w) { seen[w.biblionumber] = true; });
-    var shown = view.results.length;
-    var asked = shown;
+    var first = view.results.length;
+    var seen, shown, asked;
+    function reset() {
+      seen = {};
+      view.results.forEach(function (w) { seen[w.biblionumber] = true; });
+      shown = first;
+      asked = first;
+    }
+    reset();
     var count = element("p", "bookrs-count", showingText(shown));
-    var button = element("button", "bookrs-show-more", "Show more");
-    button.setAttribute("type", "button");
+    var buttons = element("div", "bookrs-buttons");
+    var more = element("button", "bookrs-show-more", "Show more");
+    more.setAttribute("type", "button");
+    var less = element("button", "bookrs-show-less", "Show less");
+    less.setAttribute("type", "button");
+    buttons.appendChild(more);
     panel.insertBefore(count, credit);
-    panel.insertBefore(button, credit);
-    button.addEventListener("click", function () {
-      button.disabled = true;
-      button.textContent = "Loading\u2026";
+    panel.insertBefore(buttons, credit);
+    function hasLess(on) {
+      if (on && less.parentNode !== buttons) { buttons.appendChild(less); }
+      if (!on && less.parentNode === buttons) { buttons.removeChild(less); }
+    }
+    function hasMore(on) {
+      if (on && more.parentNode !== buttons) { buttons.insertBefore(more, buttons.firstChild || null); }
+      if (!on && more.parentNode === buttons) { buttons.removeChild(more); }
+    }
+    more.addEventListener("click", function () {
+      more.disabled = true;
+      more.textContent = "Loading\u2026";
       view.next(asked).then(function (page) {
         asked += page.results.length;
         page.results.forEach(function (work) {
@@ -492,16 +512,22 @@
           shown += 1;
         });
         count.textContent = showingText(shown);
-        if (!page.has_more || !page.results.length || asked >= LIST_MAX) {
-          panel.removeChild(button);
-          return;
-        }
-        button.disabled = false;
-        button.textContent = "Show more";
+        more.disabled = false;
+        more.textContent = "Show more";
+        hasMore(!!page.has_more && !!page.results.length && asked < LIST_MAX);
+        hasLess(shown > first);
       }, function () {
-        button.disabled = false;
-        button.textContent = "Could not load more. Try again";
+        more.disabled = false;
+        more.textContent = "Could not load more. Try again";
       });
+    });
+    less.addEventListener("click", function () {
+      while (list.children.length > first) { list.removeChild(list.children[list.children.length - 1]); }
+      reset();
+      count.textContent = showingText(shown);
+      hasLess(false);
+      hasMore(true);
+      if (panel.scrollIntoView) { panel.scrollIntoView({ block: "start", behavior: "smooth" }); }
     });
   }
 

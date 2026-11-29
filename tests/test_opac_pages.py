@@ -342,6 +342,34 @@ class TestShowMore:
         assert text(find(holder, cls="bookrs-show-more")[0]) == "Could not load more. Try again"
         assert titles(holder) == ["Mine A", "Mine B"]
 
+    def test_show_less_appears_once_more_is_shown(self):
+        out = self._run({ROUTE: self.FIRST}, clicks=())
+        assert not find(out["body"], cls="bookrs-show-less")
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": page_of("Mine C", start=3, more=True)})
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert [text(b) for b in find(holder, cls="bookrs-buttons")[0]["children"]] == [
+            "Show more", "Show less"]
+
+    def test_show_less_goes_back_to_the_first_page(self):
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": page_of("Mine C", start=3, more=False)},
+                        clicks=("bookrs-show-more", "bookrs-show-less"))
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert titles(holder) == ["Mine A", "Mine B"]
+        assert text(find(holder, cls="bookrs-count")[0]) == "Showing 2 books."
+        assert not find(holder, cls="bookrs-show-less")
+        # The last page had taken "Show more" away; going back offers it again.
+        assert text(find(holder, cls="bookrs-show-more")[0]) == "Show more"
+
+    def test_after_show_less_show_more_asks_for_the_second_page_again(self):
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": page_of("Mine C", start=3, more=False)},
+                        clicks=("bookrs-show-more", "bookrs-show-less", "bookrs-show-more"))
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert titles(holder) == ["Mine A", "Mine B", "Mine C"]
+        assert len([r for r in out["requests"] if "offset=2" in r["url"]]) == 2
+
     def test_a_visitor_pages_the_popular_list(self):
         popular_more = {f"{API}/works/popular": {"status": 200, "body": {
             "has_more": True, "results": books("Pop A", "Pop B")}}}
