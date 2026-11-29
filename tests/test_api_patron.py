@@ -170,6 +170,54 @@ class TestShowMore:
         assert [w["id"] for w in two["results"]] == whole[2:] and two["has_more"] is True
 
 
+class TestOneRecordPerWork:
+    """A translation is the book it translates: never listed beside it."""
+
+    def _translate(self, ids, of, title, factor, near):
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            sid = conn.execute("SELECT source_id FROM works WHERE id = %s", (ids[of],)).fetchone()[0]
+            author = conn.execute("SELECT authors FROM works WHERE id = %s", (ids[of],)).fetchone()[0]
+            wid = conn.execute(
+                "INSERT INTO works (source_id, source_record_id, title, authors, content_hash, "
+                "items_hash) VALUES (%s, '999', %s, %s, 'c', 'i') RETURNING id",
+                (sid, title, author)).fetchone()[0]
+            conn.execute("INSERT INTO work_factors (work_id, vector, raw_vector, dimensions, "
+                         "factoriser_version, n_patrons) VALUES (%s, %s, %s, 2, 2, 50)",
+                         (wid, factor, factor))
+            for w, v in ((ids[of], [1.0, 0.0, 0.0]), (wid, near)):
+                conn.execute("INSERT INTO embeddings (work_id, vector, dimensions, model, "
+                             "embedder_version, source_hash) VALUES (%s, %s, 3, 't', 1, 'c') "
+                             "ON CONFLICT (work_id) DO UPDATE SET vector = EXCLUDED.vector",
+                             (w, v))
+        vectors.CATALOGUE = vectors.CatalogueVectors()
+        return wid
+
+    def test_a_recommended_books_translation_is_not_listed_beside_it(self, client, library):
+        sid, ids = library
+        # Between A6 and A7 in taste, and almost A6 in text: A6 in Spanish.
+        wid = self._translate(ids, 5, "A6 en español", [1.0, 0.27], [0.98, 0.2, 0.0])
+        got = [w["id"] for w in _get(client, sid, limit=3).json()["results"]]
+        assert wid not in got and got[:2] == [ids[5], ids[6]]
+
+    def test_not_the_same_work_when_the_texts_differ(self, client, library):
+        sid, ids = library
+        # Same author, but another book entirely: kept.
+        wid = self._translate(ids, 5, "Another A6 book", [1.0, 0.27], [0.0, 1.0, 0.0])
+        assert wid in [w["id"] for w in _get(client, sid, limit=3).json()["results"]]
+
+    def test_the_rule_on_a_list(self):
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        page = [W(id=1, title="The Devil in the White City", authors=["Erik Larson"]),
+                W(id=2, title="O Demónio na Cidade Branca", authors=["Erik Larson"]),
+                W(id=3, title="Thunderstruck", authors=["Erik Larson"]),
+                W(id=4, title="Dead Wake", authors=["Erik Larson"])]
+        near = {frozenset({1, 2}): 0.9}
+        cos = lambda a, b: near.get(frozenset({a.id, b.id}), 0.5)
+        # Translations go; the author's other books all stay (no cap here).
+        assert [w.id for w in _one_per_work(page, cos)] == [1, 3, 4]
+
+
 class TestPopular:
     """What a visitor sees: public, the same for everyone."""
 
@@ -292,6 +340,23 @@ class TestPersonalSearch:
         widget = (Path(main.__file__).parent / "static" / "widget.js").read_text(encoding="utf-8")
         assert 'getAttribute("data-min-score") || "0.55"' in widget
         assert main.PERSONAL_SEARCH_MIN_MATCH == 0.55
+
+    def test_a_translation_is_found_once_with_its_original(self, client, searchable):
+        sid, ids = searchable
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            wid = conn.execute(
+                "INSERT INTO works (source_id, source_record_id, title, authors, content_hash, "
+                "items_hash) VALUES (%s, '998', 'B1 traducido', %s, 'c', 'i') RETURNING id",
+                (sid, ["Author B1"])).fetchone()[0]
+            conn.execute("INSERT INTO embeddings (work_id, vector, dimensions, model, "
+                         "embedder_version, source_hash) VALUES (%s, %s, 3, 't', 1, 'c')",
+                         (wid, [0.849, 0.531, 0.0]))
+        vectors.CATALOGUE = vectors.CatalogueVectors()
+        for r in (client.get("/search/semantic", params={"q": "anything", "source_id": sid, "limit": 4}),
+                  _search(client, sid, limit=4)):
+            assert r.status_code == 200, r.text
+            got = [w["id"] for w in r.json()["results"]]
+            assert ids[7] in got and wid not in got
 
     def test_it_is_refused_like_every_patron_route(self, client, searchable):
         sid, _ = searchable

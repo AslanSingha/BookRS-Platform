@@ -331,12 +331,13 @@ def _job_status(job, source_id, every, started, finished, ok, detail) -> dict:
 LIST_MAX = 200
 
 
-def _page(recs, offset: int, limit: int) -> tuple[list, bool]:
-    """One page of a ranked list made ``offset + limit`` long, and whether
-    another page follows. The list is made whole each time and sliced, so
-    page two is exactly what a longer first page would have held."""
-    page = recs[offset:offset + limit]
-    return page, len(recs) == offset + limit and offset + limit < LIST_MAX
+def _page(books, offset: int, limit: int) -> tuple[list, bool]:
+    """One page of a ranked list made one longer than ``offset + limit``,
+    and whether another page follows. The list is made whole each time
+    and sliced, so page two is exactly what a longer first page would
+    have held."""
+    page = books[offset:offset + limit]
+    return page, len(books) > offset + limit and offset + limit < LIST_MAX
 
 
 @app.get("/works/popular")
@@ -352,19 +353,18 @@ def popular_works(
     nothing about anyone. Paged with ``offset``; ``has_more`` says
     whether a next page exists (up to LIST_MAX books).
     """
-    from bookrs.recommend.personal import recommend
-
     with pool.connection() as conn:
         space = _spaces.get(conn, source_id)
         if space is None:
             raise HTTPException(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
-        recs, _ = recommend(space, [], min(offset + limit, LIST_MAX))
-        page, more = _page(recs, offset, limit)
-        works = [queries.get_work(conn, r.work_id) for r in page]
+        books, _ = _ranked_books(conn, space, [], min(offset + limit, LIST_MAX))
+    page, more = _page(books, offset, limit)
     return {"offset": offset, "has_more": more,
-            "results": [_summary(w) for w in works if w is not None]}
+            # How many readers chose each book is the order, not a score
+            # a page should show.
+            "results": [{k: v for k, v in _summary(w).items() if k != "score"} for w in page]}
 
 
 @app.get("/works/{work_id}")
@@ -578,7 +578,7 @@ def search_semantic(
                                      exclude_title_only, min_score)
     # Over-fetched by four: editions of one work score near-identically
     # and would otherwise fill the list with copies of the same book.
-    ordered = _collapse_editions(found)[:limit]
+    ordered = _one_per_work(_collapse_editions(found))[:limit]
     return {"query": q, "count": len(ordered),
             "results": [_summary(w) for w in ordered]}
 
@@ -698,7 +698,9 @@ def _norm(text: str) -> str:
 
 
 def _first_author(work) -> str:
-    return re.sub(r"[^a-z]", "", (work.authors[0] if work.authors else "").lower())
+    """The first author, letters and digits only: "J.K. Rowling" and
+    "J. K. Rowling" are one author, in any script."""
+    return re.sub(r"[\W_]", "", (work.authors[0] if work.authors else "").lower())
 
 
 def _series(work) -> tuple[str, str] | None:
@@ -745,6 +747,86 @@ def _distinct_from(page, works):
         per_author[author] = per_author.get(author, 0) + 1
         kept.append(w)
     return kept
+
+
+_ROWS: tuple = (None, None, None)       # (snapshot, its ids sorted, the order)
+
+
+def _catalogue_cosine(conn=None):
+    """cosine(a, b) of two works' texts from the vectors the API holds,
+    or None where either has none. With ``conn``, vectors not loaded yet
+    are loaded first."""
+    held = vectors.CATALOGUE.snapshot
+    if held is None and conn is not None:
+        held = vectors.CATALOGUE.get(conn)
+    if held is None or not len(held):
+        return lambda a, b: None
+    global _ROWS
+    if _ROWS[0] is not held:
+        order = np.argsort(held.ids, kind="stable")
+        _ROWS = (held, held.ids[order], order)
+    _, sorted_ids, order = _ROWS
+
+    def row(work_id):
+        at = int(np.searchsorted(sorted_ids, work_id))
+        return int(order[at]) if at < len(sorted_ids) and sorted_ids[at] == work_id else None
+
+    def cosine(a, b):
+        ra, rb = row(a.id), row(b.id)
+        if ra is None or rb is None:
+            return None
+        return float(held.matrix[ra] @ held.matrix[rb])
+
+    return cosine
+
+
+def _one_per_work(works, cosine=None):
+    """``works`` best first, less every later record of a work already
+    listed (``_same_work``: subtitle editions, translations, the same
+    series number). Only records by one author are compared, so this is
+    cheap on a long list. No cap per author: a search for an author's
+    books, or a reader who loves one author, should list them all."""
+    cosine = cosine or _catalogue_cosine()
+    kept, by_author = [], {}
+    for w in works:
+        author = _first_author(w)
+        if author and any(_same_work(k, w, cosine(k, w)) for k in by_author.get(author, ())):
+            continue
+        by_author.setdefault(author, []).append(w)
+        kept.append(w)
+    return kept
+
+
+def _summaries(conn, ids, scores=None) -> list:
+    """Work summaries for these ids, in this order, the withdrawn left out."""
+    if not ids:
+        return []
+    rows = conn.execute(
+        queries._SELECT + " WHERE w.id = ANY(%s) AND w.deleted_at IS NULL" + queries._GROUP,
+        (list(ids),)).fetchall()
+    found = {row[0]: queries._row_to_summary(
+        row, score=(scores or {}).get(row[0])) for row in rows}
+    return [found[i] for i in ids if i in found]
+
+
+def _ranked_books(conn, space, ratings, want: int):
+    """Up to ``want + 1`` recommendations, one record per work, best first,
+    and the method; the extra one says whether another page follows.
+    recommend() already keeps one record per exact title and author; the
+    rest (translations, subtitle editions) are dropped here, reading
+    deeper while too many were."""
+    from bookrs.recommend.personal import recommend
+
+    depth = want + 1 + 20
+    for _ in range(4):
+        recs, method = recommend(space, ratings, depth)
+        books = _one_per_work(_summaries(conn, [r.work_id for r in recs],
+                                         {r.work_id: r.score for r in recs}),
+                              _catalogue_cosine(conn))
+        if len(books) > want or len(recs) < depth:
+            break
+        depth *= 2
+    return books[:want + 1], method
 
 
 # --------------------------------------------------------------------
@@ -845,7 +927,7 @@ def patron_recommendations(
     ``offset`` ("Show more"); ``has_more`` says whether a next page
     exists, up to LIST_MAX books.
     """
-    from bookrs.recommend.personal import METHODS, load_ratings, recommend
+    from bookrs.recommend.personal import METHODS, load_ratings
 
     _authorise_patron(x_bookrs_token, x_bookrs_patron)
     # A list made for one person: no shared cache may keep it.
@@ -858,16 +940,13 @@ def patron_recommendations(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
         ratings = load_ratings(conn, source_id, x_bookrs_patron)
-        recs, method = recommend(space, ratings, min(offset + limit, LIST_MAX))
-        recs, more = _page(recs, offset, limit)
-        works = [(r, queries.get_work(conn, r.work_id)) for r in recs]
+        books, method = _ranked_books(conn, space, ratings, min(offset + limit, LIST_MAX))
 
+    page, more = _page(books, offset, limit)
     results = []
-    for rec, work in works:
-        if work is None:            # withdrawn since the last refit
-            continue
+    for work in page:
         summary = _summary(work)
-        summary["score"] = round(rec.score, 4)
+        summary["score"] = round(work.score, 4) if work.score is not None else None
         results.append(summary)
     return {
         "method": method,
@@ -1053,7 +1132,7 @@ def patron_search(
         order = np.argsort(-combined, kind="stable")
         found = [found[j] for j in order]
 
-    ordered = _collapse_editions(found)[:limit]
+    ordered = _one_per_work(_collapse_editions(found))[:limit]
     return {
         "query": q,
         "method": method,

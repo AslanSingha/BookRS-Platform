@@ -113,12 +113,12 @@ writes to Koha: it loads the UCSD test data).
 - **New books nobody has rated** get no ALS signal; only content can
   place them (`bookrs.evaluation.newbooks`: 18 times better than random
   on the full catalogue, but rarely the exact book).
-- **One book under several titles.** Similar books and "Because you
-  rated" treat subtitle editions, translations and the same series
-  number by one author as one book (`SAME_WORK_COSINE`, measured on
-  29 Nov), and hold at most two books by one author. "Recommended for
-  you" and search still group editions by exact title and first author
-  only, so a translation can appear beside its original there.
+- **One book under several titles** is recognised by rule, not by
+  catalogue data: same first author and a subtitle edition, the same
+  series number, or texts at least `SAME_WORK_COSINE` alike (measured
+  29 Nov). Every list shows one record per book; similar books and
+  "Because you rated" also hold at most two books by one author. Goodreads'
+  own work ids would be exact, but the fixture does not carry them.
 - **Retraining is not seeded**, so lists shift slightly between refits.
 - **Production hardening**: rate limiting and observability wait for a
   pilot library.
