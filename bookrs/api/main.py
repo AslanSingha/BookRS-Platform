@@ -756,6 +756,87 @@ def patron_recommendations(
     }
 
 
+# "Because you rated": books like ones this patron recently liked.
+#
+# Liked is 4 or 5 stars, as in the evaluation. Up to this many rows; a
+# homepage asks for one or two.
+BECAUSE_LIKED = 4
+BECAUSE_MAX_ROWS = 3
+
+
+@app.get("/patrons/me/because", include_in_schema=False)
+def patron_because(
+    response: Response,
+    source_id: int = Query(..., ge=1),
+    limit: int = Query(6, ge=1, le=24),
+    anchors: int = Query(1, ge=1, le=BECAUSE_MAX_ROWS),
+    x_bookrs_token: str | None = Header(None),
+    x_bookrs_patron: str | None = Header(None),
+) -> dict:
+    """Books like the ones this patron rated highly, most recent first.
+
+    Each row is anchored on one book the patron gave BECAUSE_LIKED stars
+    or more, newest rating first, one row per book (an edition counts as
+    the book). Its results are the record page's similar books for that
+    book (queries.similar_works: closest by meaning, reordered by what
+    readers rated where both books have factors), less every book the
+    patron has rated, in any edition, and every book an earlier row
+    already shows. A liked book with no similar books left (no vector,
+    or every neighbour already rated or shown) gives no row; the next
+    liked book is tried.
+
+    A patron with no liked book gets no rows; the page then shows none.
+    """
+    from types import SimpleNamespace
+
+    _authorise_patron(x_bookrs_token, x_bookrs_patron)
+    response.headers["Cache-Control"] = "no-store, private"
+
+    rows = []
+    with pool.connection() as conn:
+        rated = conn.execute(
+            "SELECT r.work_id, r.rating, w.title, w.authors FROM ratings r "
+            "JOIN works w ON w.id = r.work_id "
+            "WHERE r.source_id = %s AND r.patron_ref = %s AND w.deleted_at IS NULL "
+            "ORDER BY r.rated_at DESC, r.work_id DESC",
+            (source_id, x_bookrs_patron)).fetchall()
+        # Never recommended: every book the patron rated, in any edition.
+        shown = {_canonical_key(SimpleNamespace(title=t, authors=a)) for _, _, t, a in rated}
+        anchored: set[tuple[str, str]] = set()
+        for work_id, stars, title, authors in rated:
+            if len(rows) == anchors:
+                break
+            if stars < BECAUSE_LIKED:
+                continue
+            key = _canonical_key(SimpleNamespace(title=title, authors=authors))
+            if key in anchored:
+                continue
+            anchored.add(key)
+            anchor = queries.get_work(conn, work_id)
+            if anchor is None:
+                continue
+            found = queries.similar_works(
+                conn, work_id, limit=min(limit + SIMILAR_EDITION_SLACK + len(shown), 200))
+            picked = []
+            for w in _collapse_editions(found):
+                k = _canonical_key(w)
+                if k in shown:
+                    continue
+                picked.append(w)
+                if len(picked) == limit:
+                    break
+            if not picked:
+                continue
+            shown.update(_canonical_key(w) for w in picked)
+            rows.append({"anchor": _summary(anchor) | {"rating": int(stars)},
+                         "results": [_summary(w) | {"signal": w.signal} for w in picked]})
+    return {
+        "ratings_used": len(rated),
+        "liked": sum(1 for _, stars, _, _ in rated if stars >= BECAUSE_LIKED),
+        "rows": rows,
+    }
+
+
 # How many of the closest books by meaning a patron's taste may reorder.
 # Taste reorders what the words found; it never brings in a book the
 # words did not find. The thesis put it as "query intent dominates, user

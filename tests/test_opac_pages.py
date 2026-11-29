@@ -138,6 +138,80 @@ class TestHomepage:
         assert not find(out["body"], cls="bookrs-panel")
 
 
+BECAUSE = "/api/v1/contrib/bookrs/because"
+
+
+def because(*rows):
+    return {"status": 200, "body": {"ratings_used": 40, "liked": 30, "rows": [
+        {"anchor": {"title": anchor, "rating": stars, "biblionumber": "1"},
+         "results": books(*titles)} for anchor, stars, titles in rows]}}
+
+
+class TestBecauseYouRated:
+    ROWS = because(("The Hobbit", 5, ("Like Hobbit A", "Like Hobbit B")),
+                   ("Dune", 4, ("Like Dune A",)))
+
+    def test_rows_follow_the_patrons_list(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: self.ROWS, **POPULAR})
+        main = find(out["body"], cls="maincontent")[0]
+        heads = [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:3]]
+        assert heads == ["Recommended for you", "Because you rated The Hobbit",
+                         "Because you rated Dune"]
+        assert main["children"][3]["id"] == "news"                  # all above the news
+        hobbit = main["children"][1]
+        assert titles(hobbit) == ["Like Hobbit A", "Like Hobbit B"]
+        assert text(find(hobbit, cls="bookrs-note")[0]) == (
+            "You gave it 5 stars. These books are close to it in subject.")
+        assert text(find(hobbit, cls="bookrs-credit")[0]) == "Chosen from your ratings in this library"
+
+    def test_asked_of_koha_with_the_session_for_two_rows(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: self.ROWS, **POPULAR})
+        asked = [r for r in out["requests"] if BECAUSE in r["url"]]
+        assert [r["url"] for r in asked] == [BECAUSE + "?limit=6&anchors=2"]
+        assert asked[0]["credentials"] == "same-origin"
+
+    def test_a_library_can_ask_for_one_row(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  because_rows="1", routes={ROUTE: personal(), BECAUSE: self.ROWS, **POPULAR})
+        assert any(r["url"].endswith("anchors=1") for r in out["requests"])
+
+    def test_a_visitor_or_an_unrated_patron_is_never_asked(self):
+        for main_route in ({"status": 401, "body": {}}, personal("none", 0)):
+            out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                      routes={ROUTE: main_route, BECAUSE: self.ROWS, **POPULAR})
+            assert not any(BECAUSE in r["url"] for r in out["requests"])
+            assert len(find(out["body"], cls="bookrs-panel")) == 1
+
+    def test_a_failure_leaves_the_patrons_list_alone(self):
+        for failing in ({"status": 502, "body": {}}, {"network_error": True}):
+            out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                      routes={ROUTE: personal(), BECAUSE: failing, **POPULAR})
+            panels = find(out["body"], cls="bookrs-panel")
+            assert [text(find(p, cls="bookrs-heading")[0]) for p in panels] == ["Recommended for you"]
+
+    def test_a_row_without_books_is_not_shown(self):
+        rows = because(("Empty", 5, ()), ("Dune", 4, ("Like Dune A",)))
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: rows, **POPULAR})
+        heads = [text(find(p, cls="bookrs-heading")[0])
+                 for p in find(out["body"], cls="bookrs-panel")]
+        assert heads == ["Recommended for you", "Because you rated Dune"]
+
+    def test_without_the_route_nothing_is_asked(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, routes={ROUTE: personal(), **POPULAR})
+        assert not any(BECAUSE in r["url"] for r in out["requests"])
+
+    def test_inside_a_placeholder_too(self):
+        page = MAIN_COLUMN + [{"tag": "div", "id": "bookrs-home", "parent": "main"}]
+        out = run(page=page, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: self.ROWS, **POPULAR})
+        holder = find(out["body"], id="bookrs-home")[0]
+        assert [c["class"] for c in holder["children"]] == [
+            "bookrs-panel", "bookrs-panel bookrs-because", "bookrs-panel bookrs-because"]
+
+
 class TestHomepageUnrated:
     def test_an_unrated_patron_sees_popular_books_said_as_such(self):
         out = run(page=MAIN_COLUMN, patron_route=ROUTE, for_you_url="/x",

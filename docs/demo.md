@@ -96,8 +96,10 @@ tools/demo.sh list demo2
 Reload the OPAC homepage.
 
 **Expect:** *Recommended for you*, and the note *Based on your 3
-ratings so far.* The terminal marks with `+` the books that were not there before, and
-lists the ones that left.
+ratings so far.* Under it, *Because you rated …* rows: one for each of
+the two books they most recently gave 4 or 5 stars. The terminal marks
+with `+` the books that were not there before, and lists the ones that
+left.
 
 **Say:** nothing was retrained. Each time the patron opens the page,
 their place among the books is computed from their ratings, two ways

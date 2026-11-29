@@ -13,13 +13,13 @@ use base qw(Koha::Plugins::Base);
 use C4::Context;
 use Koha::ContentSecurityPolicy;
 
-our $VERSION = "0.4.0";
+our $VERSION = "0.5.0";
 
 our $metadata = {
     name            => 'BookRS recommendations',
     author          => 'Rin Singh',
     date_authored   => '2026-09-18',
-    date_updated    => '2026-11-24',
+    date_updated    => '2026-11-29',
     minimum_version => '23.11.00.000',
     maximum_version => undef,
     version         => $VERSION,
@@ -27,7 +27,8 @@ our $metadata = {
                      . 'related works on record pages, and suggestions by '
                      . 'meaning on search pages (including when the search '
                      . 'found nothing), and recommendations for the logged-in '
-                     . 'patron from their own ratings. Requires a running '
+                     . 'patron from their own ratings, with books like the '
+                     . 'ones they rated highly. Requires a running '
                      . 'BookRS-Platform API.',
 };
 
@@ -157,6 +158,7 @@ sub opac_js {
     if ( $self->_personal_ready ) {
         push @attrs, 'data-patron-route'        => '/api/v1/contrib/bookrs/recommendations';
         push @attrs, 'data-patron-search-route' => '/api/v1/contrib/bookrs/search';
+        push @attrs, 'data-patron-because-route' => '/api/v1/contrib/bookrs/because';
     }
     for my $pair ( [ for_you_url => 'data-for-you-url' ], [ semantic_url => 'data-semantic-url' ] ) {
         my $v = $self->retrieve_data( $pair->[0] ) // '';

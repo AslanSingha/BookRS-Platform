@@ -34,6 +34,7 @@ under sub {
 };
 get '/recommendations' => sub { Koha::Plugin::Com::BookRS::Widget::Controller::recommendations(shift) };
 get '/search'          => sub { Koha::Plugin::Com::BookRS::Widget::Controller::search(shift) };
+get '/because'         => sub { Koha::Plugin::Com::BookRS::Widget::Controller::because(shift) };
 
 my $t = Test::Mojo->new;
 app->log->level('fatal');
@@ -69,6 +70,9 @@ scenario( 'search_anonymous', $good, {}, '?q=wizards', '/search' );
 scenario( 'search_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
     '?q=a%20boy%20who%20is%20a%20wizard&limit=3', '/search' );
 scenario( 'search_no_words', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?q=%20x%20', '/search' );
+scenario( 'because_anonymous', $good, {}, '', '/because' );
+scenario( 'because_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?limit=2&anchors=9', '/because' );
 scenario( 'platform_down', { %$good, internal_api_url => 'http://127.0.0.1:9' }, { 'X-Test-Borrower' => 1 } );
 
 # What the plugin writes into every OPAC page, configured and not.
@@ -86,10 +90,15 @@ for my $case (
 my $routes = Koha::Plugin::Com::BookRS::Widget->new->api_routes;
 my $to     = $routes->{'/recommendations'}{get}{'x-mojo-to'} // '';
 my ( $class, $method ) = split /#/, $to;
+my %resolves_all = map {
+    my ( $cl, $me ) = split /#/, ( $routes->{$_}{get}{'x-mojo-to'} // '' );
+    ( $_ => ( "Koha::Plugin::$cl"->can($me) ? 1 : 0 ) )
+} keys %$routes;
 say encode_json( {
     name      => 'routes',
     namespace => Koha::Plugin::Com::BookRS::Widget->api_namespace,
     to        => $to,
     resolves  => ( "Koha::Plugin::$class"->can($method) ? 1 : 0 ),
+    every     => \%resolves_all,
     reference => Koha::Plugin::Com::BookRS::Widget::Controller::patron_reference( 1234, 's3cret' ),
 } );

@@ -88,6 +88,10 @@
   /* Same rules: Koha's address, the patron's session, set by the
    * plugin only when it can answer. */
   var PATRON_SEARCH_ROUTE = script.getAttribute("data-patron-search-route") || "";
+  /* Same rules again: books like the ones the patron rated highly, a
+   * row for each of their most recently liked books. */
+  var PATRON_BECAUSE_ROUTE = script.getAttribute("data-patron-because-route") || "";
+  var BECAUSE_ROWS = parseInt(script.getAttribute("data-because-rows") || "2", 10);
   var FOR_YOU_URL = script.getAttribute("data-for-you-url") || "";
   var SEMANTIC_URL = script.getAttribute("data-semantic-url") || "";
   /* Lower than data-min-score on purpose: there the suggestions are
@@ -431,6 +435,41 @@
     return panel;
   }
 
+  /* Rows of books like ones the patron rated highly, asked of Koha with
+   * the patron's session. Resolves to the rows, or to none on any
+   * failure: the homepage stands without them. */
+  function becauseRows(limit) {
+    if (!PATRON_BECAUSE_ROUTE || !(BECAUSE_ROWS > 0)) { return Promise.resolve([]); }
+    return fetch(PATRON_BECAUSE_ROUTE + "?limit=" + limit + "&anchors=" + BECAUSE_ROWS, {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" }
+    }).then(function (r) {
+      if (!r.ok) { return { rows: [] }; }
+      return r.json();
+    }).then(function (data) {
+      return (data && data.rows) || [];
+    }, function () { return []; });
+  }
+
+  /* Said plainly: which book the row is for, and that the patron rated
+   * it -- the one fact the row stands on. */
+  function becausePanel(row) {
+    var panel = element("div", "bookrs-panel bookrs-because");
+    panel.appendChild(element("h3", "bookrs-heading",
+      "Because you rated " + (row.anchor.title || "a book")));
+    var stars = row.anchor.rating;
+    if (stars) {
+      panel.appendChild(element("p", "bookrs-note",
+        "You gave it " + stars + (stars === 1 ? " star" : " stars")
+        + ". These books are close to it in subject."));
+    }
+    var list = element("ul", "bookrs-list");
+    row.results.forEach(function (work) { list.appendChild(card(work)); });
+    panel.appendChild(list);
+    panel.appendChild(element("p", "bookrs-credit", "Chosen from your ratings in this library"));
+    return panel;
+  }
+
   function isHomePage() {
     var path = window.location.pathname;
     return path === "/" || /\/opac-main\.pl$/.test(path);
@@ -452,6 +491,18 @@
       }
       if (placeholder) { clear(placeholder); placeholder.appendChild(panel); }
       else { host.insertBefore(panel, host.firstChild || null); }
+      /* Only over a list made from the patron's own ratings: a visitor,
+       * or a patron with none, has nothing to be "because" of. */
+      if (!view.personal) { return; }
+      return becauseRows(LIMIT).then(function (rows) {
+        var after = panel;
+        rows.forEach(function (row) {
+          if (!row || !row.anchor || !row.results || !row.results.length) { return; }
+          var next = becausePanel(row);
+          after.parentNode.insertBefore(next, after.nextSibling);
+          after = next;
+        });
+      });
     }).catch(function () { /* the homepage works without us */ });
   }
 

@@ -94,6 +94,7 @@ writes to Koha: it loads the UCSD test data).
 |---|---|
 | `GET /patrons/me/recommendations` | a patron's list, asked by Koha's plugin on their behalf |
 | `GET /patrons/me/search` | a patron's search by meaning, reordered by their ratings |
+| `GET /patrons/me/because` | rows of books like the ones a patron rated highly, asked the same way |
 | `GET /works/{id}/similar` | similar books, with the signal behind each |
 | `GET /works/popular` | the most-rated books |
 | `GET /search/semantic` | free-text search by meaning, with a score floor |
@@ -107,10 +108,11 @@ writes to Koha: it loads the UCSD test data).
 ## Not yet built
 
 - **The thesis's other homepage sections:** Trending Now, Because you
-  rated, Because you searched, Readers like you, Popular in your
-  favourite genre; and browsing by genre.
+  searched, Readers like you, Popular in your favourite genre; and
+  browsing by genre. (Because you rated is built.)
 - **New books nobody has rated** get no ALS signal; only content can
-  place them. Not yet evaluated.
+  place them (`bookrs.evaluation.newbooks`: 18 times better than random
+  on the full catalogue, but rarely the exact book).
 - **One book under two titles** (*Philosopher's Stone* / *Sorcerer's
   Stone*) still appears twice: editions are grouped by title and first
   author.
@@ -489,8 +491,10 @@ to be restarted. With the scheduler running:
    or wait for the next scheduled read. The log reports `3 ratings given
    or changed`.
 5. Reload the homepage: **Recommended for you**, *based on your 3
-   ratings so far*. No refit happened: a patron's place among the books
-   is computed from their ratings at each request.
+   ratings so far*, and under it **Because you rated …**: books close
+   in subject to the books they most recently gave 4 or 5 stars, one
+   row per book (two at most). No refit happened: a patron's place
+   among the books is computed from their ratings at each request.
 6. Rate two more and read again: the list changes, and from five
    ratings the note reads *Based on your 5 ratings*.
 7. Retrain: `docker compose exec schedule-refit python -m bookrs.schedule refit --now`.

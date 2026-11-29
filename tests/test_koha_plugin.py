@@ -202,3 +202,29 @@ def test_the_page_is_told_about_the_search_route_too(results):
     off = results[0]["opac_js_not_personal"]["attrs"]
     assert on["data-patron-search-route"] == "/api/v1/contrib/bookrs/search"
     assert "data-patron-search-route" not in off
+
+
+def test_because_needs_a_logged_in_patron(results):
+    r = results[0]["because_anonymous"]
+    assert r["status"] == 401 and "Log in" in r["body"]["error"]
+
+
+def test_because_passes_the_patron_through_and_clamps_the_rows(results):
+    """The platform found the patron's four ratings through the Perl hash;
+    these books have no vectors, so there is nothing similar to show."""
+    r = results[0]["because_patron"]
+    assert r["status"] == 200, r
+    assert r["body"]["ratings_used"] == 4 and r["body"]["liked"] == 4
+    assert r["body"]["rows"] == []
+    assert r["cache_control"] == "no-store, private"
+
+
+def test_every_route_resolves(results):
+    assert results[0]["routes"]["every"] == {"/recommendations": 1, "/search": 1, "/because": 1}
+
+
+def test_the_page_is_told_about_the_because_route_too(results):
+    on = results[0]["opac_js_configured"]["attrs"]
+    off = results[0]["opac_js_not_personal"]["attrs"]
+    assert on["data-patron-because-route"] == "/api/v1/contrib/bookrs/because"
+    assert "data-patron-because-route" not in off

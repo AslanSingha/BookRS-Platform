@@ -277,6 +277,84 @@ class TestPersonalSearch:
         assert body["results"] == [] and body["method"] == "full"
 
 
+def _because(client, sid, ref=REF, token=TOKEN, **params):
+    headers = {"X-BookRS-Token": token} if token else {}
+    if ref:
+        headers["X-BookRS-Patron"] = ref
+    return client.get("/patrons/me/because", params={"source_id": sid, **params},
+                      headers=headers)
+
+
+@pytest.fixture
+def liked(searchable):
+    """The searchable library, with when and how the patron rated.
+
+    Newest first: A1 (2 stars: not liked), A5 (5), A4 (5), then A2, A3.
+    By meaning A5's neighbours are B3 and the two Catching Fire records
+    (A1-A4 too, but rated); A4 is moved next to A6, A7, B1, B2.
+    """
+    sid, ids = searchable
+    with psycopg.connect(TEST_DATABASE_URL) as conn:
+        for j, ago in ((0, 0), (4, 1), (3, 2), (1, 3), (2, 4)):
+            conn.execute("UPDATE ratings SET rated_at = now() - make_interval(days => %s) "
+                         "WHERE work_id = %s", (ago, ids[j]))
+        conn.execute("UPDATE ratings SET rating = 2 WHERE work_id = %s", (ids[0],))
+        conn.execute("UPDATE embeddings SET vector = ARRAY[0.82, 0.57, 0.0]::real[] "
+                     "WHERE work_id = %s", (ids[3],))
+    vectors.CATALOGUE = vectors.CatalogueVectors()
+    return sid, ids
+
+
+class TestBecauseYouRated:
+    def test_a_row_for_the_newest_liked_book(self, client, liked):
+        sid, ids = liked
+        body = _because(client, sid, limit=2).json()
+        assert body["ratings_used"] == 5 and body["liked"] == 4
+        (row,) = body["rows"]
+        # A1 is newer but got 2 stars: the row is for A5.
+        assert row["anchor"]["id"] == ids[4] and row["anchor"]["rating"] == 5
+        # Its two closest: B3 and one Catching Fire (one edition), A1-A4
+        # being rated.
+        got = [w["title"] for w in row["results"]]
+        assert sorted(got) == ["B3", "Catching Fire"]
+
+    def test_rated_books_never_appear(self, client, liked):
+        sid, ids = liked
+        for row in _because(client, sid, anchors=3, limit=24).json()["rows"]:
+            assert not {w["id"] for w in row["results"]} & set(ids[:5])
+
+    def test_a_second_row_shows_only_books_the_first_did_not(self, client, liked):
+        sid, ids = liked
+        rows = _because(client, sid, anchors=2, limit=2).json()["rows"]
+        assert [r["anchor"]["id"] for r in rows] == [ids[4], ids[3]]
+        first = {w["id"] for w in rows[0]["results"]}
+        second = {w["id"] for w in rows[1]["results"]}
+        assert second and not first & second
+        assert second <= {ids[5], ids[6], ids[7], ids[8]}
+
+    def test_limit(self, client, liked):
+        sid, _ = liked
+        assert len(_because(client, sid, limit=1).json()["rows"][0]["results"]) == 1
+
+    def test_no_liked_book_no_rows(self, client, liked):
+        sid, ids = liked
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute("UPDATE ratings SET rating = 3")
+        body = _because(client, sid).json()
+        assert body["rows"] == [] and body["liked"] == 0 and body["ratings_used"] == 5
+
+    def test_an_unknown_patron_gets_no_rows(self, client, liked):
+        body = _because(client, liked[0], ref="f" * 32).json()
+        assert body == {"ratings_used": 0, "liked": 0, "rows": []}
+
+    def test_it_is_refused_like_every_patron_route(self, client, liked):
+        sid, _ = liked
+        assert _because(client, sid, token="guess").status_code == 401
+        assert _because(client, sid, ref="12345").status_code == 400
+        assert _because(client, sid).headers["cache-control"] == "no-store, private"
+        assert "/patrons/me/because" not in client.get("/openapi.json").json()["paths"]
+
+
 class TestWarmStart:
     """The first search after a restart must not pay for loading the
     catalogue vectors, the factor space and the encoder: the Koha plugin

@@ -182,5 +182,97 @@
         }
       }
     }
+  },
+  "/because": {
+    "get": {
+      "x-mojo-to": "Com::BookRS::Widget::Controller#because",
+      "operationId": "bookrsBecauseYouRated",
+      "tags": [
+        "bookrs"
+      ],
+      "summary": "Books like the ones the logged-in patron rated highly",
+      "description": "Rows of similar books, each anchored on a book the patron gave 4 or 5 stars, newest rating first; no book the patron rated, and no book twice. Identity as for /recommendations: from Koha's own authentication, never from the browser.",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "description": "Books per row (default 6)."
+        },
+        {
+          "name": "anchors",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Rows, one per liked book (default 1)."
+        }
+      ],
+      "produces": [
+        "application/json"
+      ],
+      "responses": {
+        "200": {
+          "description": "Rows, each with the book it is anchored on",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "ratings_used": {
+                "type": "integer"
+              },
+              "liked": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "description": "Bad request",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "401": {
+          "description": "Not logged in",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "500": {
+          "description": "Internal error",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "502": {
+          "description": "BookRS-Platform could not answer",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "503": {
+          "description": "Not configured, or no model yet",
+          "schema": {
+            "type": "object"
+          }
+        }
+      }
+    }
   }
 }

@@ -32,6 +32,13 @@ function Node(tag) {
 Object.defineProperty(Node.prototype, "firstChild", {
   get: function () { return this.children[0] || null; }
 });
+Object.defineProperty(Node.prototype, "nextSibling", {
+  get: function () {
+    if (!this.parentNode) { return null; }
+    const at = this.parentNode.children.indexOf(this);
+    return this.parentNode.children[at + 1] || null;
+  }
+});
 Object.defineProperty(Node.prototype, "textContent", {
   get: function () {
     return this._text + this.children.map(function (c) { return c.textContent; }).join("");

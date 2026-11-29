@@ -1,6 +1,6 @@
 package Koha::Plugin::Com::BookRS::Widget::Controller;
 
-# One route: /api/v1/contrib/bookrs/recommendations
+# Routes under /api/v1/contrib/bookrs: recommendations, search, because
 #
 # Who is asking is decided by Koha, not by this code and not by the
 # browser. Koha's REST layer authenticates the request -- from the
@@ -48,6 +48,18 @@ sub search {
     }
     return _ask( $c, '/patrons/me/search', { q => $q, limit => _limit( $c, 20 ) },
         'Log in to have results ordered for you.' );
+}
+
+# Books like the ones this patron rated highly: rows anchored on their
+# liked books, newest first. Same identity rules as above.
+sub because {
+    my $c = shift->openapi->valid_input or return;
+    my $anchors = $c->param('anchors');
+    $anchors = 1 unless defined $anchors && $anchors =~ /^\d+$/;
+    $anchors = 1 if $anchors < 1;
+    $anchors = 3 if $anchors > 3;
+    return _ask( $c, '/patrons/me/because', { limit => _limit( $c, 6 ), anchors => $anchors },
+        'Log in to see books like the ones you have rated.' );
 }
 
 sub _limit {
