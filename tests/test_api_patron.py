@@ -217,6 +217,60 @@ class TestOneRecordPerWork:
         # Translations go; the author's other books all stay (no cap here).
         assert [w.id for w in _one_per_work(page, cos)] == [1, 3, 4]
 
+    def test_text_joins_only_a_clear_match(self):
+        # Two unnumbered Latvian Harry Potters (#4 and #6), each about as
+        # close to a listed volume as to the other: neither is hidden.
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        page = [W(id=1, title="Harry Potter und der Orden des Phönix (Harry Potter, #5)",
+                  authors=["J.K. Rowling"]),
+                W(id=2, title="Harijs Poters un Uguns biķeris", authors=["J.K. Rowling"]),
+                W(id=3, title="Harijs Poters un Jauktasiņu princis", authors=["J.K. Rowling"])]
+        near = {frozenset({1, 2}): 0.90, frozenset({1, 3}): 0.92, frozenset({2, 3}): 0.89}
+        cos = lambda a, b: near[frozenset({a.id, b.id})]
+        assert [w.id for w in _one_per_work(page, cos)] == [1, 2, 3]
+
+    def test_each_book_shows_its_most_rated_edition_in_its_place(self):
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        irish = W(id=1, title="Harry Potter agus an Órchloch (Harry Potter, #1)",
+                  authors=["J.K. Rowling"], score=0.815)
+        other = W(id=2, title="Ilvermorny School of Witchcraft and Wizardry",
+                  authors=["J.K. Rowling"], score=0.80)
+        english = W(id=3, title="Harry Potter and the Philosopher's Stone (Harry Potter, #1)",
+                    authors=["J.K. Rowling"], score=0.773)
+        got = _one_per_work([irish, other, english], lambda a, b: 0.6,
+                            counts={1: 0, 2: 10, 3: 5603})
+        assert [(w.id, w.score) for w in got] == [(3, 0.815), (2, 0.80)]
+        assert english.score == 0.773            # the record itself untouched
+
+    def test_no_edition_of_a_book_already_seen(self):
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        rated = W(id=9, title="Harry Potter and the Goblet of Fire (Harry Potter, #4)",
+                  authors=["J.K. Rowling"])
+        page = [W(id=1, title="Harry Potter ve Ateş Kadehi (Harry Potter, #4)",
+                  authors=["J.K. Rowling"]),
+                W(id=2, title="Harry Potter ve Sırlar Odası (Harry Potter, #2)",
+                  authors=["J.K. Rowling"])]
+        assert [w.id for w in _one_per_work(page, lambda a, b: 0.9, seen=[rated])] == [2]
+
+    def test_no_translation_of_a_rated_book_is_recommended(self, client, library):
+        sid, ids = library
+        # A5, which the patron rated, in Spanish: close to A6 in taste.
+        wid = self._translate(ids, 4, "A5 en español", [1.0, 0.27], [0.98, 0.2, 0.0])
+        got = [w["id"] for w in _get(client, sid, limit=5).json()["results"]]
+        assert wid not in got and ids[5] in got
+
+    def test_the_most_rated_edition_is_the_one_recommended(self, client, library):
+        sid, ids = library
+        wid = self._translate(ids, 5, "A6 en español", [1.0, 0.28], [0.98, 0.2, 0.0])
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute("UPDATE work_factors SET n_patrons = 500 WHERE work_id = %s", (wid,))
+        got = _get(client, sid, limit=3).json()["results"]
+        # A6 scored best; its place goes to the edition rated more.
+        assert [w["id"] for w in got][:2] == [wid, ids[6]]
+
 
 class TestPopular:
     """What a visitor sees: public, the same for everyone."""

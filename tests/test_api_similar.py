@@ -248,11 +248,49 @@ class TestSameWork:
         assert _same_work(four, self._w("Гаррі Поттер і келих вогню (Гаррі Поттер, #4)"), 0.946)
         assert not _same_work(four, self._w("Гаррі Поттер і келих вогню (Гаррі Поттер, #4)"), 0.5)
 
-    def test_unnumbered_translations_by_their_text(self):
+    def test_text_never_joins_a_numbered_record_to_an_unnumbered_one(self):
+        # Measured on 29 Nov: within one series an unnumbered translation
+        # is as close to the wrong volume as to its own, and books that are
+        # no volume at all as close as translations.
         from bookrs.api.main import _same_work
         four = self._w("Harry Potter and the Goblet of Fire (Harry Potter, #4)")
-        assert _same_work(four, self._w("Harry Potter Og Flammernes Pokal"), 0.94)
-        assert not _same_work(four, self._w("Harry Potter Og Flammernes Pokal"), 0.7)
+        three = self._w("Harry Potter and the Prisoner of Azkaban (Harry Potter, #3)")
+        assert not _same_work(four, self._w("Harry Potter Og Flammernes Pokal"), 0.963)
+        assert not _same_work(three, self._w("Guida (poco) pratica a Hogwarts"), 0.918)
+        assert not _same_work(three, self._w(
+            "Kurzgeschichten aus Hogwarts: Macht, Politik und nervtötende Poltergeister"), 0.94)
+
+    def test_unnumbered_records_by_their_text(self):
+        from bookrs.api.main import _same_work
+        devil = self._w("The Devil in the White City", "Erik Larson")
+        assert _same_work(devil, self._w("O Demónio na Cidade Branca", "Erik Larson"), 0.9)
+        assert not _same_work(devil, self._w("Thunderstruck", "Erik Larson"), 0.72)
+
+    def test_a_title_matches_only_whole(self):
+        from bookrs.api.main import _same_work
+        two = self._w("Harry Potter og Hemmelighedernes Kammer (Harry Potter, #2)")
+        # Cut at the colon, these begin "Harry Potter" and "Hogwarts", which
+        # begin other books' titles: not enough.
+        assert not _same_work(two, self._w("Harry Potter: A History of Magic"))
+        assert not _same_work(self._w("The Hogwarts Collection"),
+                              self._w("Hogwarts: An Incomplete and Unreliable Guide"))
+        assert not _same_work(self._w("Dune", "Frank Herbert"),
+                              self._w("Dune Messiah", "Frank Herbert"))
+        # A subtitle edition, and the same title but for accents and case.
+        assert _same_work(self._w("The Devil in the White City", "Erik Larson"), self._w(
+            "The Devil in the White City: Murder, Magic, and Madness at the Fair", "Erik Larson"))
+        assert _same_work(self._w("Harry Potter agus an Órchloch (Harry Potter, #1)"),
+                          self._w("Harry Potter agus an Orchloch"))
+        assert _same_work(self._w("Harry Potter y La Camara Secreta (Harry Potter, #2)"),
+                          self._w("Harry Potter y la cámara secreta"))
+
+    def test_a_boxed_set_is_a_number_of_its_own(self):
+        from bookrs.api.main import _same_work
+        box = self._w("Harry Potter Collection (Harry Potter, #1-6)")
+        assert not _same_work(box, self._w(
+            "Harry Potter and the Goblet of Fire (Harry Potter, #4)"), 0.911)
+        assert not _same_work(box, self._w("Harry Potter Boxset (Harry Potter, #1-7)"), 0.9)
+        assert _same_work(box, self._w("The Harry Potter Collection (Harry Potter, #1 - 6)"))
 
     def test_another_author_is_never_the_same_work(self):
         from bookrs.api.main import _same_work

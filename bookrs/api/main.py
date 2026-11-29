@@ -14,8 +14,10 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
+import copy
 import hmac
 import re
+import unicodedata
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Query, Response
@@ -576,9 +578,10 @@ def search_semantic(
     with pool.connection() as conn:
         found = _semantic_candidates(conn, q, limit * 4, source_id,
                                      exclude_title_only, min_score)
-    # Over-fetched by four: editions of one work score near-identically
-    # and would otherwise fill the list with copies of the same book.
-    ordered = _one_per_work(_collapse_editions(found))[:limit]
+        # Over-fetched by four: editions of one work score near-identically
+        # and would otherwise fill the list with copies of the same book.
+        ordered = _one_per_work(_collapse_editions(found), _catalogue_cosine(conn),
+                                counts=_edition_counts(conn, found))[:limit]
     return {"query": q, "count": len(ordered),
             "results": [_summary(w) for w in ordered]}
 
@@ -667,29 +670,47 @@ def _collapse_editions(works):
 # five other editions of it and one other book.
 #
 # Two records by the same first author are the same work when
-#   * one title, less its subtitle and series marker, starts with the
-#     other's (subtitle variants);
+#   * one title, less its series marker, is the other's title less its
+#     subtitle ("The Devil in the White City" and "The Devil in the White
+#     City: Murder, Magic, and Madness at the Fair"), or the two titles are
+#     equal but for case, accents and punctuation. A shared beginning is
+#     not enough: "Harry Potter: A History of Magic" is not "Harry Potter
+#     and the Chamber of Secrets", nor "Dune Messiah" "Dune";
 #   * both carry the same series number, "(Harry Potter, #4)" (Goodreads'
-#     own way of numbering a series), and the same series name or, the
-#     name translated, texts SAME_WORK_COSINE alike;
-#   * either has no series marker and their texts are at least
+#     own way of numbering a series; "#1-7", a boxed set, is a number of
+#     its own), and the same series name or, the name translated, texts
+#     SAME_WORK_COSINE alike;
+#   * neither has a series marker, their texts are at least
 #     SAME_WORK_COSINE alike (translations: the multilingual model puts a
 #     book and its translation close; measured 0.80-0.95 for Devil in the
-#     White City and Goblet of Fire, against 0.70-0.77 for the nearest
-#     other books).
-# Two different numbers in one series are different works, however alike:
-# Goblet of Fire's translations and Order of the Phoenix's were measured
-# at 0.89 alike, so a threshold alone cannot tell them apart.
+#     White City, against 0.70-0.77 for the nearest other books) and, in a
+#     list, closer by SAME_WORK_MARGIN than to any other book by that
+#     author already listed.
+# Text alone never joins a numbered record to an unnumbered one, and two
+# different numbers are never one work. Within one series the texts do
+# not tell the books apart: on 29 Nov, among 259 Rowling records, the
+# unnumbered "Harry Potter a Fénixov rád" (#5) was closest to #4, "Harry
+# Potter agus an Orchloch" (#1) to #2, and books that are no volume at all
+# ("Guida (poco) pratica a Hogwarts", 0.918; boxed sets, 0.80-0.91) as
+# close to a volume as its own translations (0.83-0.98). A translation
+# then shows as a book of its own: a repeat is a lesser fault than a
+# different book hidden.
 SAME_WORK_COSINE = 0.80
+SAME_WORK_MARGIN = 0.05
 # Books by one author in one list of similar books. Two leave room for a
 # sequel and keep a list from becoming one author's shelf.
 SIMILAR_PER_AUTHOR = 2
 
-_SERIES = re.compile(r"\(([^()#]*?),?\s*#\s*(\d+(?:\.\d+)?)\)\s*$")
+_SERIES = re.compile(
+    r"\(([^()#]*?),?\s*#\s*(\d+(?:\.\d+)?(?:\s*[-\u2013]\s*\d+(?:\.\d+)?)?)\)\s*$")
+# Accents dropped when comparing titles ("Órchloch", "Orchloch"); only the
+# Latin combining marks, so a script whose vowels are marks keeps them.
+_ACCENTS = re.compile(r"[\u0300-\u036f]")
 
 
 def _norm(text: str) -> str:
-    t = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    t = _ACCENTS.sub("", unicodedata.normalize("NFD", (text or "").lower()))
+    t = re.sub(r"[^\w\s]", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
     for art in _ARTICLES:
         if t.startswith(art):
@@ -705,30 +726,48 @@ def _first_author(work) -> str:
 
 def _series(work) -> tuple[str, str] | None:
     m = _SERIES.search(work.title or "")
-    return (_norm(m.group(1)), m.group(2)) if m else None
+    return (_norm(m.group(1)),
+            re.sub(r"\s", "", m.group(2)).replace("\u2013", "-")) if m else None
 
 
 def _base_title(work) -> str:
+    """The title less its series marker and subtitle."""
     title = _SERIES.sub("", work.title or "")
     title = re.split(r":|\s[-\u2013\u2014]\s", title, maxsplit=1)[0]
     return _norm(title)
 
 
-def _same_work(a, b, cosine: float | None = None) -> bool:
-    """Whether two records by one author are one work (see above)."""
+def _whole_title(work) -> str:
+    """The title less its series marker only."""
+    return _norm(_SERIES.sub("", work.title or ""))
+
+
+def _how_same(a, b, cosine: float | None = None) -> str | None:
+    """Whether two records are one work (see above): "rule" when their
+    authors, titles or series numbers say so, "text" when only their texts
+    do, None when they are not."""
     if not _first_author(a) or _first_author(a) != _first_author(b):
-        return False
+        return None
+    wa, wb = _whole_title(a), _whole_title(b)
+    if wa and wb and (wa == wb or wa == _base_title(b) or wb == _base_title(a)):
+        return "rule"
     sa, sb = _series(a), _series(b)
     if sa and sb:
         if sa[1] != sb[1]:
-            return False                    # #4 and #5: never one work
+            return None                     # #4 and #5: never one work
         # The same number: one work if the series is named alike, or --
         # its name translated, "(Гаррі Поттер, #4)" -- if the texts are.
-        return sa[0] == sb[0] or (cosine is not None and cosine >= SAME_WORK_COSINE)
-    ta, tb = _base_title(a), _base_title(b)
-    if ta and tb and (ta.startswith(tb) or tb.startswith(ta)):
-        return True
-    return cosine is not None and cosine >= SAME_WORK_COSINE
+        if sa[0] == sb[0] or (cosine is not None and cosine >= SAME_WORK_COSINE):
+            return "rule"
+        return None
+    if sa or sb:
+        return None                         # text never joins numbered and not
+    return "text" if cosine is not None and cosine >= SAME_WORK_COSINE else None
+
+
+def _same_work(a, b, cosine: float | None = None) -> bool:
+    """Whether two records by one author are one work (see above)."""
+    return _how_same(a, b, cosine) is not None
 
 
 def _distinct_from(page, works):
@@ -780,21 +819,65 @@ def _catalogue_cosine(conn=None):
     return cosine
 
 
-def _one_per_work(works, cosine=None):
+def _one_per_work(works, cosine=None, seen=(), counts=None):
     """``works`` best first, less every later record of a work already
     listed (``_same_work``: subtitle editions, translations, the same
     series number). Only records by one author are compared, so this is
     cheap on a long list. No cap per author: a search for an author's
-    books, or a reader who loves one author, should list them all."""
+    books, or a reader who loves one author, should list them all.
+
+    ``seen``: records whose works are left out altogether (the books a
+    reader rated, so no other edition of them is recommended).
+    ``counts``: work id -> readers who rated it. Each book then shows,
+    in its place and with its score, the edition most rated here: the
+    English "Philosopher's Stone" (5,603 ratings) rather than the Irish
+    edition that happened to match a query best."""
     cosine = cosine or _catalogue_cosine()
-    kept, by_author = [], {}
+    slots, by_author = [], {}               # slot: [shown, its group]
+    for w in seen:
+        by_author.setdefault(_first_author(w), []).append([w, None])
     for w in works:
         author = _first_author(w)
-        if author and any(_same_work(k, w, cosine(k, w)) for k in by_author.get(author, ())):
+        mine = by_author.get(author, ()) if author else ()
+        alike = [(cosine(slot[0], w), slot) for slot in mine]
+        match = next((slot for c, slot in alike
+                      if _how_same(slot[0], w, c) == "rule"), None)
+        if match is None:
+            texts = [(c, slot) for c, slot in alike if _how_same(slot[0], w, c) == "text"]
+            if texts:
+                best, slot = max(texts, key=lambda t: t[0])
+                rival = max((c or 0.0 for c, s in alike if s is not slot), default=None)
+                if rival is None or best - rival >= SAME_WORK_MARGIN:
+                    match = slot
+        if match is not None:
+            if match[1] is not None:
+                match[1].append(w)
             continue
-        by_author.setdefault(author, []).append(w)
-        kept.append(w)
-    return kept
+        slot = [w, [w]]
+        by_author.setdefault(author, []).append(slot)
+        slots.append(slot)
+    if not counts:
+        return [slot[0] for slot in slots]
+    out = []
+    for first, group in slots:
+        best = max(group, key=lambda w: counts.get(w.id, 0))   # ties: the first
+        if best is not first and counts.get(best.id, 0) > counts.get(first.id, 0):
+            best = copy.copy(best)
+            best.score = first.score
+        else:
+            best = first
+        out.append(best)
+    return out
+
+
+def _edition_counts(conn, works) -> dict:
+    """Work id -> readers who rated it, from the last refit."""
+    ids = [w.id for w in works]
+    if not ids:
+        return {}
+    return dict(conn.execute(
+        "SELECT work_id, n_patrons FROM work_factors WHERE work_id = ANY(%s)",
+        (ids,)).fetchall())
 
 
 def _summaries(conn, ids, scores=None) -> list:
@@ -813,16 +896,22 @@ def _ranked_books(conn, space, ratings, want: int):
     """Up to ``want + 1`` recommendations, one record per work, best first,
     and the method; the extra one says whether another page follows.
     recommend() already keeps one record per exact title and author; the
-    rest (translations, subtitle editions) are dropped here, reading
-    deeper while too many were."""
+    rest (translations, subtitle editions, editions of rated books) are
+    dropped here, reading deeper while too many were."""
     from bookrs.recommend.personal import recommend
 
     depth = want + 1 + 20
+    cosine = _catalogue_cosine(conn)
+    # Every edition of a book the reader rated is left out, not only the
+    # record they rated: "Harry Potter ve Ateş Kadehi" is no news to a
+    # reader who rated "Harry Potter and the Goblet of Fire".
+    rated = _summaries(conn, [int(r[0]) for r in ratings])
     for _ in range(4):
         recs, method = recommend(space, ratings, depth)
-        books = _one_per_work(_summaries(conn, [r.work_id for r in recs],
-                                         {r.work_id: r.score for r in recs}),
-                              _catalogue_cosine(conn))
+        found = _summaries(conn, [r.work_id for r in recs],
+                           {r.work_id: r.score for r in recs})
+        books = _one_per_work(found, cosine, seen=rated,
+                              counts=_edition_counts(conn, found))
         if len(books) > want or len(recs) < depth:
             break
         depth *= 2
@@ -1102,6 +1191,8 @@ def patron_search(
         found = _semantic_candidates(conn, q, PERSONAL_SEARCH_POOL, source_id)
         ratings = load_ratings(conn, source_id, x_bookrs_patron)
         space = _spaces.get(conn, source_id) if ratings else None
+        counts = _edition_counts(conn, found)
+        cosine = _catalogue_cosine(conn)
 
     scores, method = (None, "none")
     if space is not None:
@@ -1132,7 +1223,7 @@ def patron_search(
         order = np.argsort(-combined, kind="stable")
         found = [found[j] for j in order]
 
-    ordered = _one_per_work(_collapse_editions(found))[:limit]
+    ordered = _one_per_work(_collapse_editions(found), cosine, counts=counts)[:limit]
     return {
         "query": q,
         "method": method,
