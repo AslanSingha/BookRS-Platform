@@ -252,3 +252,31 @@ class TestEndToEnd:
         assert als.ceiling == pytest.approx(0.3)
         assert als.p10 > 0.2
         assert als.p10 > 4 * popular.p10
+
+
+class TestChunkSize:
+    """Readers are scored in chunks sized to the catalogue, so a large
+    catalogue is not held as one score matrix (the full-catalogue cold
+    start was killed for memory with a fixed 4,096)."""
+
+    def test_chunks_shrink_as_the_catalogue_grows(self):
+        from bookrs.evaluation.thesis import chunk_for
+
+        assert chunk_for(2_000) == 4096
+        assert chunk_for(142_446) == 351
+        assert chunk_for(10_000_000) == 16
+
+    def test_evaluate_scores_no_more_rows_than_the_chunk(self, monkeypatch):
+        from bookrs.evaluation import thesis
+
+        monkeypatch.setattr(thesis, "CELLS", 40 * 20)     # 20 books -> 40 readers
+        n, works = 100, 20
+        rel = _m([(r, r % works) for r in range(n)], (n, works))
+        sizes = []
+
+        def rows(who):
+            sizes.append(len(who))
+            return np.random.default_rng(0).random((len(who), works)).astype(np.float32)
+
+        thesis.evaluate(rows, _m([], (n, works)), rel, np.arange(n))
+        assert max(sizes) == 40 and sum(sizes) == n

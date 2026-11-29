@@ -262,15 +262,30 @@ _DISCOUNT = 1.0 / np.log2(np.arange(2, 12))
 _IDEAL = np.concatenate(([0.0], np.cumsum(_DISCOUNT)))
 
 
+#: Score cells held at once: readers per chunk = CELLS / books. A chunk of
+#: 4,096 readers is 33 MB of scores on the 2,000-book slice and 2.3 GB on
+#: the 142,446 rated books of the full catalogue, several times over once
+#: two scorings are blended -- enough to be killed for memory.
+CELLS = 50_000_000
+
+
+def chunk_for(n_works: int) -> int:
+    """Readers scored at once for a catalogue of ``n_works`` books."""
+    return int(max(16, min(4096, CELLS // max(n_works, 1))))
+
+
 def evaluate(score_rows, seen: csr_matrix, relevant: csr_matrix,
-             readers: np.ndarray, chunk: int = 4096) -> Scores:
+             readers: np.ndarray, chunk: int | None = None) -> Scores:
     """Rank every work for each reader and score the top of the list.
 
     ``score_rows(readers)`` returns a dense (len(readers), n_works) array
     of scores. Works the reader rated in training are removed before
-    ranking; what is left is compared with ``relevant``.
+    ranking; what is left is compared with ``relevant``. ``chunk``:
+    readers scored at once, by default sized to the catalogue
+    (``chunk_for``).
     """
     n_works = seen.shape[1]
+    chunk = chunk or chunk_for(n_works)
     deep = min(50, n_works)
     cols = {"p": [], "r10": [], "rr": [], "ndcg": [], "hit": [],
             "r20": [], "r50": [], "cap": []}
