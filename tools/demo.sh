@@ -210,23 +210,35 @@ heading = "Popular in this library" if d["method"] == "none" else "Recommended f
 print(f"{user}: {heading}")
 print(f"  the platform holds {d['ratings_used']} of their ratings: {d['explanation']}")
 
-before = None
-if prev_path and prev_path != now_path:
-    p = json.load(open(prev_path))
-    before = {r["biblionumber"]: r["title"] for r in p["results"]}
-    stamp = os.path.basename(prev_path)[len(user) + 1:-5]
-    print(f"  + new since the list of {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}")
-
 def authors(r):
     a = r.get("authors") or []
     return ", ".join(a) if isinstance(a, list) else str(a)
 
+def book(r):
+    # A book, not a record: two editions (same title and first author, as
+    # the platform groups them, bookrs.recommend.personal.work_key) are
+    # one book, so a list that swaps one edition for the other is not a
+    # change.
+    import unicodedata
+    def norm(t):
+        return " ".join(unicodedata.normalize("NFKC", t or "").casefold().split())
+    a = r.get("authors") or []
+    first = a[0] if isinstance(a, list) and a else (a if isinstance(a, str) else "")
+    return norm(r["title"]) + "\x1f" + norm(first)
+
+before = None
+if prev_path and prev_path != now_path:
+    p = json.load(open(prev_path))
+    before = {book(r): r["title"] for r in p["results"]}
+    stamp = os.path.basename(prev_path)[len(user) + 1:-5]
+    print(f"  + new since the list of {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}")
+
 for i, r in enumerate(d["results"], 1):
-    mark = "+" if before is not None and r["biblionumber"] not in before else " "
+    mark = "+" if before is not None and book(r) not in before else " "
     by = authors(r)
     print(f"  {i:2}. {mark} {r['title']}" + (f" / {by}" if by else ""))
 if before is not None:
-    shown = {r["biblionumber"] for r in d["results"]}
+    shown = {book(r) for r in d["results"]}
     gone = [t for b, t in before.items() if b not in shown]
     print("  left the list: " + ("; ".join(gone) if gone else "none"))
 PY

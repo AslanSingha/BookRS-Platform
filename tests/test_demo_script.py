@@ -190,6 +190,24 @@ class TestList:
         assert "  2. + Fahrenheit 451" in r.stdout
         assert "left the list: Eragon" in r.stdout
 
+    def test_another_edition_of_the_same_book_is_not_a_change(self, demo):
+        # The 2,000-book slice holds two records of some books (two
+        # Goodreads editions); a list that swaps one for the other has not
+        # changed.
+        first = {"method": "full", "explanation": "x", "ratings_used": 5,
+                 "results": [_result(50443, "Harry Potter and the Goblet of Fire"),
+                             _result(2, "Inkheart")]}
+        (demo.fake / "list.json").write_text(json.dumps(first))
+        demo("list", "demo2")
+        saved = sorted((demo.project / "data" / "demo").glob("demo2-*.json"))
+        saved[0].rename(saved[0].with_name("demo2-20260101-000000.json"))
+        second = dict(first, results=[_result(51839, "Harry Potter and the Goblet of Fire"),
+                                      _result(2, "Inkheart")])
+        (demo.fake / "list.json").write_text(json.dumps(second))
+        r = demo("list", "demo2")
+        assert "  1.   Harry Potter and the Goblet of Fire" in r.stdout
+        assert "left the list: none" in r.stdout
+
     def test_no_ratings_is_the_popular_list(self, demo):
         (demo.fake / "list.json").write_text(json.dumps(
             {"method": "none", "explanation": "most-rated works (no ratings yet)",
