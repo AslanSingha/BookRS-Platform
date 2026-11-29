@@ -482,12 +482,14 @@
    * LIST_MAX books are shown. A book already on the page is not added
    * twice (a rating given meanwhile can shift the list). Once more than
    * the first page is shown, "Show less" puts the list back to its first
-   * page and scrolls to its top. */
+   * page and scrolls to its top. view.end(shown), when given, makes the
+   * note shown once the list has no more: why it ends there. */
   function showMore(panel, view) {
     var list = childWithClass(panel, "bookrs-list");
     var credit = childWithClass(panel, "bookrs-credit");
     var first = view.results.length;
     var seen, shown, asked;
+    var end = null;
     function reset() {
       seen = {};
       view.results.forEach(function (w) { seen[w.biblionumber] = true; });
@@ -526,8 +528,14 @@
         count.textContent = showingText(shown);
         more.disabled = false;
         more.textContent = "Show more";
-        hasMore(!!page.has_more && !!page.results.length && asked < LIST_MAX);
+        var further = !!page.has_more && !!page.results.length && asked < LIST_MAX;
+        hasMore(further);
         hasLess(shown > first);
+        /* At the end of a list that says why it ends there. */
+        if (!further && view.end && !end) {
+          end = view.end(shown);
+          panel.insertBefore(end, credit);
+        }
       }, function () {
         more.disabled = false;
         more.textContent = "Could not load more. Try again";
@@ -535,12 +543,29 @@
     });
     less.addEventListener("click", function () {
       while (list.children.length > first) { list.removeChild(list.children[list.children.length - 1]); }
+      if (end) { panel.removeChild(end); end = null; }
       reset();
       count.textContent = showingText(shown);
       hasLess(false);
       hasMore(true);
       if (panel.scrollIntoView) { panel.scrollIntoView({ block: "start", behavior: "smooth" }); }
     });
+  }
+
+  /* A note that a list ends here, with a way on where there is one. */
+  function endNote(text, linkText, href) {
+    var p = element("p", "bookrs-note bookrs-end", text);
+    if (linkText && href) {
+      p.appendChild(element("span", "", " "));
+      p.appendChild(link(linkText, href));
+    }
+    return p;
+  }
+
+  function searchHref(query) {
+    if (!SEMANTIC_URL) { return ""; }
+    return SEMANTIC_URL + (query ? (SEMANTIC_URL.indexOf("?") === -1 ? "?" : "&")
+                                   + "bq=" + encodeURIComponent(query) : "");
   }
 
   /* A row's books fetched at once (up to FOR_YOU_LIMIT), shown LIMIT at a
@@ -596,6 +621,10 @@
         + ". These books are close to it in subject."));
     }
     var view = heldView(row.results);
+    view.end = function (n) {
+      return endNote("These are the " + n + " books closest to it.",
+                     "For more, search by meaning.", searchHref(""));
+    };
     var list = element("ul", "bookrs-list");
     view.results.forEach(function (work) { list.appendChild(card(work)); });
     panel.appendChild(list);
@@ -666,6 +695,10 @@
       ? "Books close in meaning to your search, ordered by your ratings."
       : "Books close in meaning to your search."));
     var view = heldView(row.results);
+    view.end = function (n) {
+      return endNote("These are the " + n + " books closest to your search.",
+                     "See more in Search by meaning.", searchHref(row.query));
+    };
     var list = element("ul", "bookrs-list");
     view.results.forEach(function (work) { list.appendChild(card(work)); });
     panel.appendChild(list);
@@ -942,21 +975,29 @@
     /* A logged-in patron's search goes to Koha, which orders the same
      * books by their ratings as well as by meaning. Anyone else, or any
      * failure, gets the plain search by meaning. */
+    var minePath = PATRON_SEARCH_ROUTE + "?q=" + encodeURIComponent(query) + "&limit=" + FOR_YOU_LIMIT
+                 + "&min_score=" + PAGE_MIN_SCORE + (sort === "popular" ? "&sort=popular" : "");
+    function askMine(offset) {
+      return fetch(minePath + (offset ? "&offset=" + offset : ""), {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      }).then(function (r) {
+        if (r.status === 401) { return null; }
+        if (!r.ok) { throw new Error("HTTP " + r.status); }
+        return r.json();
+      });
+    }
     var asked = PATRON_SEARCH_ROUTE
-      ? fetch(PATRON_SEARCH_ROUTE + "?q=" + encodeURIComponent(query) + "&limit=" + FOR_YOU_LIMIT
-              + (sort === "popular" ? "&sort=popular" : ""), {
-          credentials: "same-origin",
-          headers: { "Accept": "application/json" }
-        }).then(function (r) {
-          if (r.status === 401) { return null; }
-          if (!r.ok) { throw new Error("HTTP " + r.status); }
-          return r.json();
-        }).catch(function () { return null; })
+      ? askMine(0).catch(function () { return null; })
       : Promise.resolve(null);
+    /* The next pages come from where the first did. */
+    var pageAt = function (offset) { return request(path + "&offset=" + offset); };
 
     asked.then(function (mineData) {
-      return mineData || request(path).then(function (data) {
-        return { method: "public", sort: data.sort, results: data.results || [] };
+      if (mineData) { pageAt = askMine; return mineData; }
+      return request(path).then(function (data) {
+        return { method: "public", sort: data.sort, has_more: data.has_more,
+                 results: data.results || [] };
       });
     }).then(function (data) {
       /* The same floor for both: the personal route returns its whole
@@ -1018,6 +1059,18 @@
       var list = element("ul", "bookrs-list");
       results.forEach(function (work) { list.appendChild(card(work)); });
       host.appendChild(list);
+      if (data.has_more) {
+        showMore(host, { results: results, has_more: true,
+          next: function (offset) {
+            return pageAt(offset).then(function (page) {
+              return { results: (page && page.results) || [], has_more: !!(page && page.has_more) };
+            });
+          },
+          end: function () {
+            return endNote("These are all the close matches to \u201C" + query
+                           + "\u201D. For others, try describing the book differently.");
+          } });
+      }
     }).catch(function () {
       status.textContent = "Search by meaning is not available right now.";
     });

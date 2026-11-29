@@ -138,6 +138,24 @@
             "popular"
           ],
           "description": "meaning (default): closest in meaning, ordered by the patron's ratings too. popular: the close matches, most read first."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199,
+          "description": "How many books of the list to skip: the next page, for \"Show more\" (default 0)."
+        },
+        {
+          "name": "min_score",
+          "in": "query",
+          "required": false,
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Leave out books less close in meaning than this (default 0)."
         }
       ],
       "produces": [

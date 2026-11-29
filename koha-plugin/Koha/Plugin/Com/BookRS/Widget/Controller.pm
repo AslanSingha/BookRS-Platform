@@ -58,7 +58,10 @@ sub search {
     unless ( length($q) >= 2 && length($q) <= 300 ) {
         return $c->render( status => 400, openapi => { error => 'Say in a few words what you are looking for.' } );
     }
-    my %form = ( q => $q, limit => _limit( $c, 20 ) );
+    my %form = ( q => $q, limit => _limit( $c, 20 ), offset => _offset($c) );
+    # The page's floor of closeness, a number from 0 to 1.
+    my $floor = $c->param('min_score') // '';
+    $form{min_score} = $floor if $floor =~ /^(0(\.\d+)?|1(\.0+)?)$/;
     # "Most read first", the patron's choice on the page; anything else
     # is the default, closest in meaning.
     $form{sort} = 'popular' if ( $c->param('sort') // '' ) eq 'popular';

@@ -99,7 +99,7 @@ writes to Koha: it loads the UCSD test data).
 | `GET /patrons/me/genre` | popular in a patron's favourite genre (or one asked for), less their own books, asked the same way |
 | `GET /works/{id}/similar` | similar books, with the signal behind each |
 | `GET /works/popular` | the most-rated books |
-| `GET /search/semantic` | free-text search by meaning, with a score floor; `sort=popular`: the close matches, most read first |
+| `GET /search/semantic` | free-text search by meaning, with a score floor, paged (`offset`) through the 100 closest; `sort=popular`: the close matches, most read first |
 | `GET /search/exact` | ISBN, title or author lookup |
 | `GET /works/{id}` | a single record with availability |
 | `GET /works/by-record-id/{id}` | resolve Koha's biblionumber |

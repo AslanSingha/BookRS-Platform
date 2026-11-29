@@ -202,6 +202,14 @@ def test_most_read_first_is_passed_through_and_nothing_else(results):
     assert results[0]["search_odd_sort"]["status"] == 200
 
 
+def test_a_search_page_and_its_floor_are_passed_through(results):
+    """offset reached the platform (it answers with it); a floor that is
+    not a number never did (the platform would refuse it: 422, a 502)."""
+    r = results[0]["search_page_two"]
+    assert r["status"] == 200 and r["body"]["offset"] == 3 and r["body"]["has_more"] is False
+    assert results[0]["search_odd_floor"]["status"] == 200
+
+
 def test_search_without_words_is_refused_before_the_platform_is_asked(results):
     assert results[0]["search_no_words"]["status"] == 400
 

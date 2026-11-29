@@ -430,6 +430,22 @@ class TestPersonalSearch:
         assert [w["id"] for w in body["results"]] == [ids[5], ids[6], ids[7], ids[8]]
         assert body["results"][0]["readers"] == 95
 
+    def test_a_search_is_paged_down_to_its_floor(self, client, searchable):
+        sid, ids = searchable
+        params = {"q": "anything", "source_id": sid, "limit": 2, "min_score": 0.35}
+        one = client.get("/search/semantic", params=params).json()
+        two = client.get("/search/semantic", params={**params, "offset": 2}).json()
+        assert [w["id"] for w in one["results"]] == [ids[7], ids[8]] and one["has_more"]
+        assert [w["id"] for w in two["results"]] == [ids[5], ids[6]] and not two["has_more"]
+
+    def test_a_patrons_search_is_paged_in_their_order(self, client, searchable):
+        sid, ids = searchable
+        one = _search(client, sid, limit=2, min_score=0.35).json()
+        two = _search(client, sid, limit=2, offset=2, min_score=0.35).json()
+        assert [w["id"] for w in one["results"]] == [ids[5], ids[6]] and one["has_more"]
+        assert {w["id"] for w in two["results"]} == {ids[7], ids[8]} and not two["has_more"]
+        assert two["offset"] == 2
+
     def test_an_unknown_sort_is_refused(self, client, searchable):
         sid, _ = searchable
         assert client.get("/search/semantic", params={"q": "anything", "source_id": sid,

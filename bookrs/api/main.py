@@ -683,6 +683,8 @@ def search_semantic(
                       description="meaning: closest first. popular: the close matches "
                                   "(the PERSONAL_SEARCH_POOL closest, at least 0.55), "
                                   "most read first."),
+    offset: int = Query(0, ge=0, lt=LIST_MAX,
+                        description="Books to skip: the next page, for \"Show more\"."),
 ) -> dict:
     """Works whose content matches the meaning of a free-text query.
 
@@ -691,6 +693,11 @@ def search_semantic(
     similarity between the query vector and each work's stored vector.
     ``sort`` in the answer is the order given: "popular" falls back to
     "meaning" when nothing is close enough to order by readers.
+
+    Paged with ``offset``; ``has_more`` says whether a next page exists.
+    A list holds at most the PERSONAL_SEARCH_POOL closest records, one per
+    book: the books a patron's taste reorders (/patrons/me/search) and
+    "most read first" ranks, so every page is in the order it says.
     """
     with pool.connection() as conn:
         cosine = _catalogue_cosine(conn)
@@ -699,18 +706,20 @@ def search_semantic(
                                          exclude_title_only, min_score)
             ranked = _most_read(conn, found, cosine)
             if ranked is not None:
-                ranked = ranked[:limit]
-                return {"query": q, "sort": "popular", "count": len(ranked),
-                        "results": [_summary(w) | {"readers": w.readers} for w in ranked]}
-        found = _semantic_candidates(conn, q, limit * 4, source_id,
+                page = ranked[offset:offset + limit]
+                return {"query": q, "sort": "popular", "count": len(page), "offset": offset,
+                        "has_more": len(ranked) > offset + limit,
+                        "results": [_summary(w) | {"readers": w.readers} for w in page]}
+        # Over-fetched: editions of one work score near-identically and
+        # would otherwise fill the list with copies of the same book.
+        found = _semantic_candidates(conn, q, max(limit * 4, PERSONAL_SEARCH_POOL), source_id,
                                      exclude_title_only, min_score)
-        # Over-fetched by four: editions of one work score near-identically
-        # and would otherwise fill the list with copies of the same book.
         ordered = _one_per_work(_collapse_editions(found), cosine,
-                                counts=_edition_counts(conn, found))[:limit]
-        ordered = _best_editions(conn, ordered, cosine)
-    return {"query": q, "sort": "meaning", "count": len(ordered),
-            "results": [_summary(w) for w in ordered]}
+                                counts=_edition_counts(conn, found))
+        page = _best_editions(conn, ordered[offset:offset + limit], cosine)
+    return {"query": q, "sort": "meaning", "count": len(page), "offset": offset,
+            "has_more": len(ordered) > offset + limit,
+            "results": [_summary(w) for w in page]}
 
 
 def _semantic_candidates(conn, q: str, k: int, source_id: int | None = None,
@@ -1629,6 +1638,10 @@ def patron_search(
         False, description="Leave out the books the patron rated, in any edition."),
     sort: str = Query("meaning", pattern="^(meaning|popular)$",
                       description="As /search/semantic; popular leaves taste out."),
+    offset: int = Query(0, ge=0, lt=LIST_MAX,
+                        description="Books to skip: the next page, for \"Show more\"."),
+    min_score: float = Query(0.0, ge=-1.0, le=1.0,
+                             description="Drop books less close in meaning than this."),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
 ) -> dict:
@@ -1705,16 +1718,20 @@ def patron_search(
             seen = _summaries(conn, [int(w) for w, _, _ in ratings])
         own = {w.id for w in seen}
         found = [w for w in found if w.id not in own]
+    # The page's own floor, before paging: a page is never short because
+    # the books it would hold were too far.
+    found = [w for w in found if w.score is None or w.score >= min_score]
     ranked = None
     if sort == "popular":
         with pool.connection() as conn:
             ranked = _most_read(conn, found, cosine, seen)
     if ranked is not None:
-        ordered = ranked[:limit]
+        whole = ranked
+        ordered = ranked[offset:offset + limit]
     else:
-        ordered = _one_per_work(_collapse_editions(found), cosine, seen=seen, counts=counts)[:limit]
+        whole = _one_per_work(_collapse_editions(found), cosine, seen=seen, counts=counts)
         with pool.connection() as conn:
-            ordered = _best_editions(conn, ordered, cosine, seen=seen)
+            ordered = _best_editions(conn, whole[offset:offset + limit], cosine, seen=seen)
     return {
         "query": q,
         "sort": "popular" if ranked is not None else "meaning",
@@ -1725,6 +1742,8 @@ def patron_search(
         # match; the results are then in plain meaning order.
         "reordered": reordered,
         "count": len(ordered),
+        "offset": offset,
+        "has_more": len(whole) > offset + limit,
         "results": [_summary(w) | ({"readers": w.readers} if ranked is not None else {})
                     for w in ordered],
     }

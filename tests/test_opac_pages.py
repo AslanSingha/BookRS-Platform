@@ -468,7 +468,7 @@ class TestPersonalSearchPage:
                   patron_search_route=SEARCH_ROUTE,
                   routes={SEARCH_ROUTE: mine_search(), **SEARCH})
         first = out["requests"][0]
-        assert first["url"] == SEARCH_ROUTE + "?q=wizard%20school&limit=24"
+        assert first["url"] == SEARCH_ROUTE + "?q=wizard%20school&limit=24&min_score=0.35"
         assert first["credentials"] == "same-origin"
         assert not any("/search/semantic" in r["url"] for r in out["requests"])
 
@@ -828,7 +828,7 @@ class TestMostReadFirst:
             {"title": "Art of War", "authors": [], "biblionumber": "1", "score": 0.74, "readers": 812}]}}
         out = run(path="/x", search="?bq=chinese+war&bsort=popular", page=SEMANTIC,
                   patron_search_route=SEARCH_ROUTE, routes={SEARCH_ROUTE: mine})
-        assert out["requests"][0]["url"] == SEARCH_ROUTE + "?q=chinese%20war&limit=24&sort=popular"
+        assert out["requests"][0]["url"] == SEARCH_ROUTE + "?q=chinese%20war&limit=24&min_score=0.35&sort=popular"
         notes = [text(n) for n in find(out["body"], cls="bookrs-note")]
         assert not any("your 5 ratings" in n for n in notes)
 
@@ -888,3 +888,72 @@ class TestShowMoreOnTheHomepage:
             "has_more": True, "results": books("Pop A", "Pop B")}}})
         panel = find(out["body"], cls="maincontent")[0]["children"][0]
         assert text(find(panel, cls="bookrs-show-more")[0]) == "Show more"
+
+
+
+class TestSearchShowMore:
+    def _first(self, more=True):
+        return {"status": 200, "body": {"sort": "meaning", "has_more": more,
+                                        "results": books("Near A", "Near B", score=0.8)}}
+
+    def test_a_search_with_more_offers_it(self):
+        out = run(path="/x", search="?bq=wizards", page=SEMANTIC,
+                  routes={f"{API}/search/semantic": self._first()})
+        holder = find(out["body"], id="bookrs-semantic-search")[0]
+        assert text(find(holder, cls="bookrs-show-more")[0]) == "Show more"
+        assert text(find(holder, cls="bookrs-count")[0]) == "Showing 2 books."
+
+    def test_the_next_page_comes_from_the_same_search_then_it_says_it_ended(self):
+        nxt = {"status": 200, "body": {"has_more": False, "results": [
+            {"title": "Near C", "authors": [], "biblionumber": "77", "score": 0.7}]}}
+        out = run(path="/x", search="?bq=wizards", page=SEMANTIC, clicks=["bookrs-show-more"],
+                  routes={f"{API}/search/semantic": self._first(),
+                          f"{API}/search/semantic?q=wizards&limit=24&min_score=0.35&source_id=54&offset=2": nxt})
+        holder = find(out["body"], id="bookrs-semantic-search")[0]
+        assert titles(holder) == ["Near A", "Near B", "Near C"]
+        assert text(find(holder, cls="bookrs-end")[0]) == (
+            "These are all the close matches to \u201cwizards\u201d. "
+            "For others, try describing the book differently.")
+        out = run(path="/x", search="?bq=wizards", page=SEMANTIC,
+                  clicks=["bookrs-show-more", "bookrs-show-less"],
+                  routes={f"{API}/search/semantic": self._first(),
+                          f"{API}/search/semantic?q=wizards&limit=24&min_score=0.35&source_id=54&offset=2": nxt})
+        assert not find(out["body"], cls="bookrs-end")
+
+    def test_a_patrons_next_page_goes_through_koha(self):
+        first = {"status": 200, "body": {"method": "full", "ratings_used": 5, "reordered": True,
+                                         "has_more": True, "results": books("Mine A", score=0.8)}}
+        out = run(path="/x", search="?bq=wizards", page=SEMANTIC, patron_search_route=SEARCH_ROUTE,
+                  clicks=["bookrs-show-more"],
+                  routes={SEARCH_ROUTE: first,
+                          SEARCH_ROUTE + "?q=wizards&limit=24&min_score=0.35&offset=1":
+                              {"status": 200, "body": {"has_more": False, "results": [
+                                  {"title": "Mine B", "authors": [], "biblionumber": "88", "score": 0.7}]}}})
+        assert titles(find(out["body"], id="bookrs-semantic-search")[0]) == ["Mine A", "Mine B"]
+        later = [r for r in out["requests"] if "offset=1" in r["url"]]
+        assert later and later[0]["credentials"] == "same-origin"
+
+    def test_a_search_without_more_has_no_button(self):
+        out = run(path="/x", search="?bq=wizards", page=SEMANTIC,
+                  routes={f"{API}/search/semantic": self._first(more=False)})
+        assert not find(out["body"], cls="bookrs-show-more")
+
+
+class TestRowEndNotes:
+    def test_a_because_row_says_where_it_ends_and_where_to_go(self):
+        eight = because(("The Hobbit", 5, tuple(f"Like {c}" for c in "ABCDEFGH")))
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  semantic_url="/cgi-bin/koha/opac-page.pl?page_id=8", clicks=["bookrs-show-more"],
+                  routes={ROUTE: personal(), BECAUSE: eight, **POPULAR})
+        row = find(out["body"], cls="bookrs-because")[0]
+        end = find(row, cls="bookrs-end")[0]
+        assert text(end) == "These are the 8 books closest to it. For more, search by meaning."
+        assert find(end, tag="a")[0]["href"] == "/cgi-bin/koha/opac-page.pl?page_id=8"
+
+    def test_a_searched_row_links_to_the_same_search(self):
+        rows = searched(("chinese war", tuple((f"W{c}", 0.7) for c in "ABCDEFG")))
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
+                  semantic_url="/cgi-bin/koha/opac-page.pl?page_id=8", clicks=["bookrs-show-more"],
+                  routes={ROUTE: personal(), SEARCHED: rows, **POPULAR})
+        end = find(find(out["body"], cls="bookrs-searched")[0], cls="bookrs-end")[0]
+        assert find(end, tag="a")[0]["href"] == "/cgi-bin/koha/opac-page.pl?page_id=8&bq=chinese%20war"

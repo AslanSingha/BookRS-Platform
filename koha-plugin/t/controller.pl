@@ -86,6 +86,10 @@ scenario( 'search_popular', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORRO
     '?q=wizards&sort=popular', '/search' );
 scenario( 'search_odd_sort', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
     '?q=wizards&sort=newest', '/search' );
+scenario( 'search_page_two', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?q=wizards&limit=3&offset=3&min_score=0.35', '/search' );
+scenario( 'search_odd_floor', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?q=wizards&min_score=lots', '/search' );
 scenario( 'search_no_words', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?q=%20x%20', '/search' );
 scenario( 'because_anonymous', $good, {}, '', '/because' );
 scenario( 'because_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
