@@ -24,20 +24,35 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 
 
 class TestBuildText:
-    def test_core_joins_title_and_subjects(self):
-        t = build_text("Perl best practices", ["Perl (Computer program language)"])
-        assert t.core == "Perl best practices. Perl (Computer program language)"
+    """One passage per work, as the BookRS thesis built it
+    (scripts/encode_books.py): title. By authors. description[:500]."""
 
-    def test_description_is_kept_separate(self):
-        """Concatenating exceeds the model's window for half the works
-        that have a description at all."""
-        t = build_text("Title", ["Subject"], "A long summary.")
-        assert t.core == "Title. Subject"
-        assert t.description == "A long summary."
+    def test_the_thesis_passage(self):
+        t = build_text("The Art of War", [], "An ancient Chinese treatise on strategy.",
+                       authors=["Sun Tzu"])
+        assert t.core == "The Art of War. By Sun Tzu. An ancient Chinese treatise on strategy."
+        assert t.description == ""                     # one passage, encoded once
+
+    def test_the_description_is_cut_as_in_the_thesis(self):
+        t = build_text("T", [], "x" * 900, authors=["A"])
+        assert t.core == "T. By A. " + "x" * 500
 
     def test_contents_joins_the_description(self):
         t = build_text("Title", [], "Summary.", "Chapter one -- chapter two.")
-        assert t.description == "Summary.. Chapter one -- chapter two."
+        assert t.core == "Title. Summary.. Chapter one -- chapter two."
+
+    def test_several_authors(self):
+        t = build_text("Child of Mine", [], "", authors=["David Lewis", "Beverly Lewis"])
+        assert t.core == "Child of Mine. By David Lewis, Beverly Lewis"
+
+    def test_subject_headings_stand_in_for_a_missing_description(self):
+        """A library catalogue often has headings and no summary; the
+        thesis's Goodreads data never did."""
+        t = build_text("Perl best practices", ["Perl (Computer program language)"],
+                       authors=["Damian Conway"])
+        assert t.core == "Perl best practices. By Damian Conway. Perl (Computer program language)"
+        both = build_text("T", ["Subject"], "A summary.")
+        assert both.core == "T. A summary."           # the description wins, as in the thesis
 
     def test_subdivided_heading_stays_one_unit(self):
         """Em dashes group subdivisions within a heading; periods
@@ -47,18 +62,17 @@ class TestBuildText:
 
     def test_title_only_detected(self):
         assert build_text("Un gâchis", []).is_title_only
+        assert build_text("Un gâchis", [], authors=["X"]).is_title_only
         assert not build_text("T", ["Subject"]).is_title_only
         assert not build_text("T", [], "Summary").is_title_only
 
     def test_blank_fields_are_dropped(self):
-        t = build_text("  Title  ", ["", "  ", "Real"], "  ", "")
+        t = build_text("  Title  ", ["", "  ", "Real"], "  ", "", authors=["", "  "])
         assert t.core == "Title. Real"
-        assert t.description == ""
 
     def test_everything_empty(self):
         t = build_text("", [], "", "")
         assert t.core == "" and t.description == ""
-
 
 class TestPooling:
     """The averaging rule, exercised without loading a model."""

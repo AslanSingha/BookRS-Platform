@@ -33,79 +33,86 @@ HEADING_SEPARATOR = ". "
 
 @dataclass
 class WorkText:
-    """The text of a work, split by how it must be encoded.
+    """The text of a work, as it is encoded.
 
-    ``core`` (title and subject headings) is short and always present.
-    ``description`` is rare and can be long. They are kept apart because
-    the two together exceed the model's input window for half the works
-    that have a description at all -- 19 of 39 in the MARC21 reference
-    corpus against a 128-token limit. Encoding them separately and
-    averaging preserves the whole text; concatenating would silently
-    discard the tail of exactly the richest field available.
+    Since embedder version 3 every work is one passage, as the BookRS
+    thesis built it (BookRS-System, scripts/encode_books.py):
+
+        title. By authors. description (its first DESCRIPTION_CHARS)
+
+    encoded once. The title then counts for its share of the passage, a
+    few words among a hundred, not for half the vector: the earlier
+    composition encoded the title (and subject headings) and the
+    description apart and averaged the two, and on a catalogue without
+    subject headings (the UCSD fixture) half of every vector was the title
+    alone. Measured 29 Nov on 20,583 books: similar books matched genre
+    0.407 against 0.394, and a third fewer shared only a title word (0.153
+    against 0.235).
+
+    ``description`` stays for callers that encode two parts and average
+    them (encoder.Encoder.encode); build_text leaves it empty.
     """
 
     core: str
     description: str = ""
 
-    #: Whether any subject heading contributed to ``core``. Recorded at
-    #: construction rather than inferred afterwards.
-    #:
-    #: This was previously derived by testing whether HEADING_SEPARATOR
-    #: appeared in ``core``, which held only while a title could never
-    #: contain ". ". Extracting MARC part designators broke that: "TCP/IP
-    #: illustrated. Vol. 2" contains the separator, so a record with no
-    #: subjects at all was counted as having them. One record silently
-    #: changed classification, and nothing but a differing total gave it
-    #: away.
-    #:
-    #: A field that is known at construction should not be re-derived
-    #: from the output. The output is lossy by design.
+    #: Whether any subject heading contributed. Recorded at construction
+    #: rather than inferred afterwards.
     has_subjects: bool = False
+
+    #: Whether a description (summary or contents note) contributed.
+    has_description: bool = False
 
     @property
     def is_title_only(self) -> bool:
-        """True when nothing but the title was available.
+        """True when nothing but the title (and author) was available.
 
-        Roughly a third of both reference corpora. Callers may want to
-        treat these differently, since a title alone is a much weaker
-        signal than the rest of the catalogue provides.
+        Callers may want to treat these differently, since a title alone
+        is a much weaker signal than the rest of the catalogue provides.
         """
-        return not self.description and not self.has_subjects
+        return not self.description and not self.has_description and not self.has_subjects
+
+
+#: As the thesis: the description is cut at 500 characters, about the
+#: 128 tokens the model reads once title and author are in front of it.
+DESCRIPTION_CHARS = 500
 
 
 def build_text(title: str, subjects: list[str], summary: str = "",
-               contents: str = "", title_alternate: str = "") -> WorkText:
-    """Assemble the encodable text for one work.
+               contents: str = "", title_alternate: str = "",
+               authors: list[str] | tuple = ()) -> WorkText:
+    """The passage encoded for one work.
 
-    ``contents`` (MARC 505/327 table-of-contents notes) is accepted and
-    appended to the description, since it is descriptive prose of the
-    same kind. It adds little coverage -- 63.3% to 65.4% in the MARC21
-    corpus -- but for the records that carry it, it may be the richest
-    text available.
+    ``title. By authors. description``, as the thesis built it, the
+    description being the summary and any contents note, cut at
+    DESCRIPTION_CHARS. A record without a description but with subject
+    headings has the headings in its place: a library catalogue often
+    has headings and no summary, which the thesis's Goodreads data never
+    did. Empty parts are left out rather than written as "By .".
     """
     # Where a record carries its title in two scripts, encode the one
-    # that carries language rather than a transliteration of it.
-    #
-    # Which of the two is the romanisation is not fixed by the standard
-    # -- a library cataloguing natively in Khmer would put Khmer in 245
-    # and the romanisation in the linked 880, the reverse of the Hebrew
-    # record in the reference corpus. So the choice is made by
-    # inspecting the text, not by field number.
-    #
-    # Only the embedding side is affected. The romanisation stays in
-    # `title` for display and is indexed for search, so a patron may
-    # still type either form.
+    # that carries language rather than a transliteration of it. Which of
+    # the two is the romanisation is not fixed by the standard, so the
+    # choice is made by inspecting the text, not by field number. Only the
+    # embedding side is affected: the romanisation stays in `title` for
+    # display and search.
     if title_alternate.strip():
         title, _ = prefer_script(title, title_alternate)
 
-    core_parts = [title.strip()] if title.strip() else []
     headings = [s.strip() for s in subjects if s.strip()]
-    core_parts.extend(headings)
+    description = HEADING_SEPARATOR.join(p.strip() for p in (summary, contents) if p.strip())
+    names = ", ".join(a.strip() for a in authors if a and a.strip())
 
-    description_parts = [p.strip() for p in (summary, contents) if p.strip()]
+    parts = [title.strip()] if title.strip() else []
+    if names:
+        parts.append("By " + names)
+    if description:
+        parts.append(description[:DESCRIPTION_CHARS].strip())
+    elif headings:
+        parts.append(HEADING_SEPARATOR.join(headings))
 
     return WorkText(
-        core=HEADING_SEPARATOR.join(core_parts),
-        description=HEADING_SEPARATOR.join(description_parts),
+        core=HEADING_SEPARATOR.join(parts),
         has_subjects=bool(headings),
+        has_description=bool(description),
     )

@@ -33,7 +33,7 @@ class EmbedStats:
 # out of one scan.
 _STALE = """
     SELECT w.id, w.title, w.subjects, w.summary, w.contents, w.content_hash,
-           w.title_alternate
+           w.title_alternate, w.authors
     FROM works w
     LEFT JOIN embeddings e ON e.work_id = w.id
     WHERE w.deleted_at IS NULL
@@ -70,10 +70,10 @@ def embed_stale(conn: psycopg.Connection, encoder: Encoder, *,
 
             prepared = []
             for (work_id, title, subjects, summary, contents, content_hash,
-                 title_alternate) in rows:
+                 title_alternate, authors) in rows:
                 text = build_text(title or "", subjects or [],
                                   summary or "", contents or "",
-                                  title_alternate or "")
+                                  title_alternate or "", authors or [])
                 if not text.core and not text.description:
                     # No title and no subjects. Encoding an empty string
                     # yields a vector that is identical for every such

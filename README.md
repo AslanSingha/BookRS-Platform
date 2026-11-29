@@ -57,6 +57,7 @@ reference only.
 | Signal | Ratings, c = 1 + 2r + 3δ | The same ratings, read from Koha |
 | New readers | Four stages | Two solves mixed by number of ratings, chosen by measurement |
 | Embedding model | English-only | Multilingual |
+| Text embedded | `title. By authors. description[:500]`, one passage | The same passage (since embedder version 3); subject headings stand in for a missing description |
 | Updating | Manual | A scheduler: read, embed, retrain on set cadences |
 
 **Works and items.** A `works` record is the book (title, authors,

@@ -55,7 +55,10 @@ DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 #      records lacking 520, 650 and 505 directly from MARC. The embedder
 #      also accepts 651 as a subject, so it counts fewer. Two correct
 #      measurements of different things.
-EMBEDDER_VERSION = 2
+#   3 (29 Nov 2026): one passage per work, "title. By authors. description",
+#      as the BookRS thesis built it (embedding/text.py); every work is
+#      embedded again.
+EMBEDDER_VERSION = 3
 
 
 @dataclass
