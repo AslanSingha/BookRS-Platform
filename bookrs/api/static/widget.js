@@ -91,7 +91,9 @@
   /* Same rules again: books like the ones the patron rated highly, a
    * row for each of their most recently liked books. */
   var PATRON_BECAUSE_ROUTE = script.getAttribute("data-patron-because-route") || "";
-  var BECAUSE_ROWS = parseInt(script.getAttribute("data-because-rows") || "2", 10);
+  /* One row, on the book the patron most recently gave 4 or 5 stars; a
+   * library may ask for up to three. */
+  var BECAUSE_ROWS = parseInt(script.getAttribute("data-because-rows") || "1", 10);
   /* Same rules again: books liked by the readers whose ratings are
    * closest to the patron's. */
   var PATRON_READERS_ROUTE = script.getAttribute("data-patron-readers-route") || "";

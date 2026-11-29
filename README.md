@@ -505,8 +505,8 @@ to be restarted. With the scheduler running:
    or changed`.
 5. Reload the homepage: **Recommended for you**, *based on your 3
    ratings so far*, and under it **Because you rated …**: books close
-   in subject to the books they most recently gave 4 or 5 stars, one
-   row per book (two at most), and last **Readers like you also
+   in subject to the book they most recently gave 4 or 5 stars (one
+   row; a library may set `data-because-rows` up to 3), and last **Readers like you also
    liked**: books rated 4 or 5 stars by the 50 readers whose ratings
    are closest to theirs, each marked with how many of them liked it
    (two at least). No refit happened: a patron's place among the books,
