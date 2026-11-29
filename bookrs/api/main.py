@@ -869,11 +869,55 @@ def _whole_title(work) -> str:
     return _norm(_SERIES.sub("", work.title or ""))
 
 
+def _name_parts(name: str) -> tuple[str, str]:
+    """(surname, first initial) of an author's name, in any script:
+    "C.C. Finlay" and "Charles Coleman Finlay" give ("finlay", "c")."""
+    words = [w for w in re.split(r"[\W_]+", (name or "").lower()) if w]
+    return (words[-1], words[0][0]) if len(words) >= 2 else ((words[0], "") if words else ("", ""))
+
+
+def _authors_meet(a, b) -> bool:
+    """Whether two records name a common author: the same name among all
+    their authors (co-authors listed in another order), or the same
+    surname and first initial ("Louis Profeta", "Louis M. Profeta")."""
+    def norm(n):
+        return re.sub(r"[\W_]", "", (n or "").lower())
+    na = {norm(n) for n in (a.authors or []) if norm(n)}
+    nb = {norm(n) for n in (b.authors or []) if norm(n)}
+    if na & nb:
+        return True
+    pa, pb = _name_parts((a.authors or [""])[0]), _name_parts((b.authors or [""])[0])
+    return bool(pa[0]) and bool(pa[1]) and pa == pb
+
+
+# One book under two first authors (a pen name, co-authors in another
+# order, a fuller name) and one title. Measured 29 Nov on 8,971 pairs of
+# records sharing a title under different first authors: at 0.99 alike and
+# above, every example was one book (64 pairs); from 0.95 to 0.99 two
+# different Mussolini biographies (0.953) and a Disney Hunchback (0.970)
+# sat among the same books; below, different books sharing a title, with
+# The Whites under its pen name (0.888) among them.
+SAME_TEXT_COSINE = 0.99
+
+
 def _how_same(a, b, cosine: float | None = None) -> str | None:
     """Whether two records are one work (see above): "rule" when their
     authors, titles or series numbers say so, "text" when only their texts
     do, None when they are not."""
-    if not _first_author(a) or _first_author(a) != _first_author(b):
+    if not _first_author(a) or not _first_author(b):
+        return None
+    if _first_author(a) != _first_author(b):
+        # Other first authors: one work only under the same whole title,
+        # and only when they name a common author or their texts are the
+        # same text.
+        wa, wb = _whole_title(a), _whole_title(b)
+        if not wa or wa != wb:
+            return None
+        sa, sb = _series(a), _series(b)
+        if sa and sb and sa[1] != sb[1]:
+            return None
+        if _authors_meet(a, b) or (cosine is not None and cosine >= SAME_TEXT_COSINE):
+            return "rule"
         return None
     wa, wb = _whole_title(a), _whole_title(b)
     if wa and wb and (wa == wb or wa == _base_title(b) or wb == _base_title(a)):
@@ -964,11 +1008,21 @@ def _one_per_work(works, cosine=None, seen=(), counts=None):
     those found (``_best_editions`` looks further, for a page)."""
     cosine = cosine or _catalogue_cosine()
     groups, by_author = [], {}              # group: {"members": [...], "shown": bool}
+    by_title = {}                           # whole title -> groups holding it
+    def file(g, w):
+        title = _whole_title(w)
+        if title and g not in by_title.setdefault(title, []):
+            by_title[title].append(g)
     for w in seen:
-        by_author.setdefault(_first_author(w), []).append({"members": [w], "shown": False})
+        g = {"members": [w], "shown": False}
+        by_author.setdefault(_first_author(w), []).append(g)
+        file(g, w)
     for w in works:
         author = _first_author(w)
-        mine = by_author.get(author, ()) if author else ()
+        mine = list(by_author.get(author, ())) if author else []
+        # The same title under another first author: compared by rule
+        # only (_how_same), never by text alone.
+        mine += [g for g in by_title.get(_whole_title(w), ()) if g not in mine]
         near = {}
         for g in mine:
             for m in g["members"]:
@@ -988,9 +1042,11 @@ def _one_per_work(works, cosine=None, seen=(), counts=None):
                     match = g
         if match is not None:
             match["members"].append(w)
+            file(match, w)
             continue
         g = {"members": [w], "shown": True}
         by_author.setdefault(author, []).append(g)
+        file(g, w)
         groups.append(g)
     out = []
     for g in groups:

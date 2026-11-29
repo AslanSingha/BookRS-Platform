@@ -169,7 +169,7 @@ class TestBecauseYouRated:
         out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
                   routes={ROUTE: personal(), BECAUSE: self.ROWS, **POPULAR})
         asked = [r for r in out["requests"] if BECAUSE in r["url"]]
-        assert [r["url"] for r in asked] == [BECAUSE + "?limit=6&anchors=2"]
+        assert [r["url"] for r in asked] == [BECAUSE + "?limit=24&anchors=2"]
         assert asked[0]["credentials"] == "same-origin"
 
     def test_a_library_can_ask_for_one_row(self):
@@ -759,7 +759,7 @@ class TestBecauseYouSearched:
         out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
                   routes={ROUTE: personal(), SEARCHED: self.ROWS, **POPULAR})
         asked = [r for r in out["requests"] if SEARCHED in r["url"]]
-        assert [r["url"] for r in asked] == [SEARCHED + "?limit=6&rows=1"]
+        assert [r["url"] for r in asked] == [SEARCHED + "?limit=24&rows=1"]
         assert asked[0]["credentials"] == "same-origin"
 
     def test_a_patron_with_no_ratings_still_sees_their_search(self):
@@ -834,3 +834,52 @@ class TestMostReadFirst:
         notes = [text(n) for n in find(out["body"], cls="bookrs-note")]
         assert notes[-1] == ("Nothing is close enough in meaning to order by readers, "
                              "so these are in meaning order.")
+
+
+
+class TestShowMoreOnTheHomepage:
+    EIGHT = because(("The Hobbit", 5, tuple(f"Like Hobbit {c}" for c in "ABCDEFGH")))
+
+    def test_a_row_shows_six_and_offers_the_rest(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: self.EIGHT, **POPULAR})
+        row = find(out["body"], cls="bookrs-because")[0]
+        assert titles(row) == [f"Like Hobbit {c}" for c in "ABCDEF"]
+        assert text(find(row, cls="bookrs-count")[0]) == "Showing 6 books."
+        assert text(find(row, cls="bookrs-show-more")[0]) == "Show more"
+
+    def test_show_more_then_less_in_a_row_asks_nothing_more(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  clicks=["bookrs-show-more"],
+                  routes={ROUTE: personal(), BECAUSE: self.EIGHT, **POPULAR})
+        row = find(out["body"], cls="bookrs-because")[0]
+        assert titles(row) == [f"Like Hobbit {c}" for c in "ABCDEFGH"]
+        assert not find(row, cls="bookrs-show-more")
+        assert text(find(row, cls="bookrs-show-less")[0]) == "Show less"
+        assert len([r for r in out["requests"] if BECAUSE in r["url"]]) == 1
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  clicks=["bookrs-show-more", "bookrs-show-less"],
+                  routes={ROUTE: personal(), BECAUSE: self.EIGHT, **POPULAR})
+        assert titles(find(out["body"], cls="bookrs-because")[0]) == [
+            f"Like Hobbit {c}" for c in "ABCDEF"]
+
+    def test_a_row_of_six_or_fewer_has_no_button(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  routes={ROUTE: personal(), BECAUSE: TestBecauseYouRated.ROWS, **POPULAR})
+        assert not find(find(out["body"], cls="bookrs-because")[0], cls="bookrs-show-more")
+
+    def test_the_patrons_list_on_the_homepage_pages_too(self):
+        first = {"status": 200, "body": {"method": "full", "ratings_used": 40, "has_more": True,
+                                         "results": books("Mine A", "Mine B")}}
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, clicks=["bookrs-show-more"],
+                  routes={ROUTE: first, ROUTE + "?limit=6&offset=2": page_of("Mine C", start=9, more=False),
+                          **POPULAR})
+        panel = find(out["body"], cls="maincontent")[0]["children"][0]
+        assert titles(panel) == ["Mine A", "Mine B", "Mine C"]
+        assert text(find(panel, cls="bookrs-show-less")[0]) == "Show less"
+
+    def test_a_visitors_popular_list_pages_too(self):
+        out = run(page=MAIN_COLUMN, routes={f"{API}/works/popular": {"status": 200, "body": {
+            "has_more": True, "results": books("Pop A", "Pop B")}}})
+        panel = find(out["body"], cls="maincontent")[0]["children"][0]
+        assert text(find(panel, cls="bookrs-show-more")[0]) == "Show more"

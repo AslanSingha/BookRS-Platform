@@ -280,6 +280,16 @@ class TestOneRecordPerWork:
             [rated] = _summaries(conn, [english])
             assert _best_editions(conn, [found], lambda a, b: None, seen=[rated])[0].id == danish
 
+    def test_one_book_under_two_first_authors_is_listed_once(self):
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        page = [W(id=1, title="The Whites", authors=["Harry Brandt", "Richard Price"]),
+                W(id=2, title="Murder City", authors=["Michael Lesy"]),
+                W(id=3, title="The Whites", authors=["Richard Price"])]
+        assert [w.id for w in _one_per_work(page, lambda a, b: 0.888)] == [1, 2]
+        page[0] = W(id=1, title="The Whites", authors=["Harry Brandt"])
+        assert [w.id for w in _one_per_work(page, lambda a, b: 0.888)] == [1, 2, 3]
+
     def test_no_edition_of_a_book_already_seen(self):
         from types import SimpleNamespace as W
         from bookrs.api.main import _one_per_work

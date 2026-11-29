@@ -542,6 +542,17 @@
     });
   }
 
+  /* A row's books fetched at once (up to FOR_YOU_LIMIT), shown LIMIT at a
+   * time: the first LIMIT, and a view whose next() hands over the rest
+   * a page at a time, for "Show more". */
+  function heldView(all) {
+    return { results: all.slice(0, LIMIT), has_more: all.length > LIMIT,
+             next: function (offset) {
+               return Promise.resolve({ results: all.slice(offset, offset + LIMIT),
+                                        has_more: offset + LIMIT < all.length });
+             } };
+  }
+
   function listPanel(view, credit, noHeading) {
     var panel = element("div", "bookrs-panel");
     if (!noHeading) { panel.appendChild(element("h3", "bookrs-heading", view.heading)); }
@@ -560,7 +571,7 @@
    * failure: the homepage stands without them. */
   function becauseRows(limit) {
     if (!PATRON_BECAUSE_ROUTE || !(BECAUSE_ROWS > 0)) { return Promise.resolve([]); }
-    return fetch(PATRON_BECAUSE_ROUTE + "?limit=" + limit + "&anchors=" + BECAUSE_ROWS, {
+    return fetch(PATRON_BECAUSE_ROUTE + "?limit=" + FOR_YOU_LIMIT + "&anchors=" + BECAUSE_ROWS, {
       credentials: "same-origin",
       headers: { "Accept": "application/json" }
     }).then(function (r) {
@@ -583,10 +594,12 @@
         "You gave it " + stars + (stars === 1 ? " star" : " stars")
         + ". These books are close to it in subject."));
     }
+    var view = heldView(row.results);
     var list = element("ul", "bookrs-list");
-    row.results.forEach(function (work) { list.appendChild(card(work)); });
+    view.results.forEach(function (work) { list.appendChild(card(work)); });
     panel.appendChild(list);
     panel.appendChild(element("p", "bookrs-credit", "Chosen from your ratings in this library"));
+    if (view.has_more) { showMore(panel, view); }
     return panel;
   }
 
@@ -626,7 +639,7 @@
    * none on any failure. */
   function searchedRows(limit) {
     if (!PATRON_SEARCHED_ROUTE || !(SEARCHED_ROWS > 0)) { return Promise.resolve([]); }
-    return fetch(PATRON_SEARCHED_ROUTE + "?limit=" + limit + "&rows=" + SEARCHED_ROWS, {
+    return fetch(PATRON_SEARCHED_ROUTE + "?limit=" + FOR_YOU_LIMIT + "&rows=" + SEARCHED_ROWS, {
       credentials: "same-origin",
       headers: { "Accept": "application/json" }
     }).then(function (r) {
@@ -651,10 +664,12 @@
     panel.appendChild(element("p", "bookrs-note", row.reordered
       ? "Books close in meaning to your search, ordered by your ratings."
       : "Books close in meaning to your search."));
+    var view = heldView(row.results);
     var list = element("ul", "bookrs-list");
-    row.results.forEach(function (work) { list.appendChild(card(work)); });
+    view.results.forEach(function (work) { list.appendChild(card(work)); });
     panel.appendChild(list);
     panel.appendChild(element("p", "bookrs-credit", "Chosen from your searches in this library"));
+    if (view.has_more) { showMore(panel, view); }
     return panel;
   }
 
@@ -781,6 +796,7 @@
       }
       if (placeholder) { clear(placeholder); placeholder.appendChild(panel); }
       else { host.insertBefore(panel, host.firstChild || null); }
+      if (view.has_more && view.next) { showMore(panel, view); }
       var after = panel;
       function place(next) {
         after.parentNode.insertBefore(next, after.nextSibling);

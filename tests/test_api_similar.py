@@ -292,7 +292,35 @@ class TestSameWork:
         assert not _same_work(box, self._w("Harry Potter Boxset (Harry Potter, #1-7)"), 0.9)
         assert _same_work(box, self._w("The Harry Potter Collection (Harry Potter, #1 - 6)"))
 
-    def test_another_author_is_never_the_same_work(self):
+    def test_one_title_under_two_first_authors(self):
+        # Measured 29 Nov: same title, other first author, texts 0.99+ alike
+        # were one book every time; below that, different books too.
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _same_work
+        assert _same_work(W(title="The Patient in Room Nine Says He's God", authors=["Louis Profeta"]),
+                          W(title="The Patient in Room Nine Says He's God", authors=["Louis M. Profeta"]))
+        assert _same_work(W(title="The Prodigal Troll", authors=["Charles Coleman Finlay"]),
+                          W(title="The Prodigal Troll", authors=["C.C. Finlay"]))
+        assert _same_work(W(title="Child of Mine", authors=["David Lewis", "Beverly Lewis"]),
+                          W(title="Child of Mine", authors=["Beverly Lewis", "David Lewis"]))
+        assert _same_work(W(title="Nancy's Theory of Style", authors=["Grace Coopersmith"]),
+                          W(title="Nancy's Theory of Style", authors=["Marta Acosta"]), 0.995)
+        # A pen name with its own blurb, and two different Mussolini books.
+        assert not _same_work(W(title="The Whites", authors=["Harry Brandt"]),
+                              W(title="The Whites", authors=["Richard Price"]), 0.888)
+        assert _same_work(W(title="The Whites", authors=["Harry Brandt", "Richard Price"]),
+                          W(title="The Whites", authors=["Richard Price"]), 0.888)
+        assert not _same_work(W(title="Mussolini", authors=["Nicholas Farrell"]),
+                              W(title="Mussolini", authors=["Jasper Ridley"]), 0.953)
+        # Never across authors without the same whole title, or across numbers.
+        assert not _same_work(W(title="The White City", authors=["Alec Michod"]),
+                              W(title="The Devil in the White City", authors=["Erik Larson"]), 0.995)
+        assert not _same_work(W(title="Cold (Series, #1)", authors=["Ann Lee"]),
+                              W(title="Cold (Series, #2)", authors=["Ann B. Lee"]))
+
+    def test_another_author_and_another_text_is_never_the_same_work(self):
+        # The same title by another author is another book unless the two
+        # name a common author or are the same text (0.99, measured).
         from bookrs.api.main import _same_work
         assert not _same_work(self._w("The White City"), self._w("The White City", "Alec Michod"),
-                              0.99)
+                              0.98)
