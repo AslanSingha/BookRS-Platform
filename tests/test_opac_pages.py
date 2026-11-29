@@ -120,13 +120,15 @@ class TestHomepage:
         assert not find(holder, tag="#text") and holder["children"][0]["class"] == "bookrs-panel"
         assert find(out["body"], cls="maincontent")[0]["children"][0]["id"] == "news"
 
-    def test_the_for_you_page_is_linked_from_a_personal_panel_only(self):
+    def test_the_homepage_list_pages_in_place_with_no_second_link(self):
+        # One way to see more on the homepage: Show more. The full page is
+        # in the account menu (TestAccountMenu).
+        first = {"status": 200, "body": {"method": "full", "ratings_used": 40, "has_more": True,
+                                         "results": books("Mine A", "Mine B")}}
         out = run(page=MAIN_COLUMN, patron_route=ROUTE, for_you_url="/cgi-bin/koha/opac-page.pl?page_id=1",
-                  routes={ROUTE: personal(), **POPULAR})
-        assert find(out["body"], cls="bookrs-more")[0]["href"] == "/cgi-bin/koha/opac-page.pl?page_id=1"
-        out = run(page=MAIN_COLUMN, patron_route=ROUTE, for_you_url="/x",
-                  routes={ROUTE: {"status": 401, "body": {}}, **POPULAR})
+                  routes={ROUTE: first, **POPULAR})
         assert not find(out["body"], cls="bookrs-more")
+        assert find(out["body"], cls="bookrs-show-more")
 
     def test_opac_main_pl_is_the_homepage_too(self):
         out = run(path="/cgi-bin/koha/opac-main.pl", page=MAIN_COLUMN, routes=POPULAR)

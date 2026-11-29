@@ -526,8 +526,9 @@ to be restarted. With the scheduler running:
    genre's most-rated books. A patron's opens on their favourite genre,
    the one holding most of the books they gave 4 or 5 stars, and never
    lists a book they rated.
-   The *More recommended for you* page shows 24 books, and **Show more**
-   adds the next 24 in place, up to 200.
+   Every list on the homepage shows 6 books with **Show more** and
+   **Show less**; the *Recommended for you* page (in the account menu)
+   shows 24, and **Show more** adds the next 24 in place, up to 200.
 6. Rate two more and read again: the list changes, and from five
    ratings the note reads *Based on your 5 ratings*.
 7. Retrain: `docker compose exec schedule-refit python -m bookrs.schedule refit --now`.

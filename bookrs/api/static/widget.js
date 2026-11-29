@@ -254,7 +254,6 @@
       ".bookrs-status.out{color:#8a6d00}",
       ".bookrs-credit{margin:.8em 0 0;font-size:.78em;color:#777}",
       ".bookrs-note{margin:0 0 .75em;font-size:.9em;color:#444}",
-      ".bookrs-more{display:inline-block;margin-top:.6em;font-size:.9em}",
       ".bookrs-search{display:flex;gap:.5em;margin:0 0 1em;flex-wrap:wrap}",
       ".bookrs-search-input{flex:1 1 18em;padding:.45em .6em;font-size:1em}",
       ".bookrs-sort{padding:.4em .5em;font-size:.95em}",
@@ -792,10 +791,9 @@
     personalOrPopular(LIMIT).then(function (view) {
       if (!view.results.length) { return; }
       style();
+      /* "Show more" pages the list in place, as on every row below; the
+       * full "Recommended for you" page stays in the account menu. */
       var panel = listPanel(view);
-      if (view.personal && FOR_YOU_URL) {
-        panel.appendChild(link("More recommended for you", FOR_YOU_URL, "bookrs-more"));
-      }
       if (placeholder) { clear(placeholder); placeholder.appendChild(panel); }
       else { host.insertBefore(panel, host.firstChild || null); }
       if (view.has_more && view.next) { showMore(panel, view); }
