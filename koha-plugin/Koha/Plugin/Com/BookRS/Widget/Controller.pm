@@ -1,7 +1,7 @@
 package Koha::Plugin::Com::BookRS::Widget::Controller;
 
 # Routes under /api/v1/contrib/bookrs: recommendations, search, because,
-# readers-like-you, genre
+# readers-like-you, genre, searched
 #
 # Who is asking is decided by Koha, not by this code and not by the
 # browser. Koha's REST layer authenticates the request -- from the
@@ -24,6 +24,7 @@ use Digest::SHA qw(hmac_sha256_hex);
 use Encode qw(encode_utf8);
 use Mojo::UserAgent;
 
+use C4::Context;
 use Koha::Plugin::Com::BookRS::Widget;
 
 sub patron_reference {
@@ -108,7 +109,15 @@ sub _ask {
     unless ($patron) {
         return $c->render( status => 401, openapi => { error => $anonymous } );
     }
+    my $platform = _platform($c) or return;
+    my ( $code, $json, $why ) = _call( $platform, $patron, $path, $form );
+    return _answer( $c, $platform, $path, $code, $json, $why );
+}
 
+# The platform's address and secrets, or a 503 rendered (and undef) when
+# the plugin is not configured.
+sub _platform {
+    my ($c) = @_;
     my $plugin = Koha::Plugin::Com::BookRS::Widget->new;
     my $api    = $plugin->retrieve_data('internal_api_url') // '';
     my $token  = $plugin->retrieve_data('service_token')    // '';
@@ -117,25 +126,36 @@ sub _ask {
     $api =~ s{\s+}{}g;
     $api =~ s{/+$}{};
     unless ( $api =~ m{^https?://} && length $token && length $secret && $source =~ /^\d+$/ ) {
-        return $c->render(
+        $c->render(
             status  => 503,
             openapi => { error => 'Personal recommendations are not configured in this catalogue.' }
         );
+        return;
     }
+    return { api => $api, token => $token, secret => $secret, source => $source };
+}
 
+# One request to the platform for this patron: (HTTP code, JSON, error).
+sub _call {
+    my ( $platform, $patron, $path, $form ) = @_;
     my $ua = Mojo::UserAgent->new( connect_timeout => 3, inactivity_timeout => 10, request_timeout => 15 );
     my $tx = $ua->get(
-        "$api$path" => {
-            'X-BookRS-Token'  => $token,
-            'X-BookRS-Patron' => patron_reference( $patron->borrowernumber, $secret ),
+        "$platform->{api}$path" => {
+            'X-BookRS-Token'  => $platform->{token},
+            'X-BookRS-Patron' => patron_reference( $patron->borrowernumber, $platform->{secret} ),
             'Accept'          => 'application/json',
-        } => form => { %$form, source_id => $source }
+        } => form => { %$form, source_id => $platform->{source} }
     );
-
     my $code = $tx->res->code // 0;
+    my $json = $code ? eval { $tx->res->json } : undef;
+    my $why  = $code ? undef : ( ( $tx->error // {} )->{message} // 'no response' );
+    return ( $code, $json, $why );
+}
+
+sub _answer {
+    my ( $c, $platform, $path, $code, $json, $why ) = @_;
     unless ($code) {
-        my $why = ( $tx->error // {} )->{message} // 'no response';
-        $c->app->log->warn("BookRS: platform at $api not reachable: $why");
+        $c->app->log->warn("BookRS: platform at $platform->{api} not reachable: $why");
         return $c->render(
             status  => 502,
             openapi => { error => 'The recommendation service could not be reached.' }
@@ -144,14 +164,14 @@ sub _ask {
 
     if ( $code == 200 ) {
         $c->res->headers->cache_control('no-store, private');
-        return $c->render( status => 200, openapi => $tx->res->json );
+        return $c->render( status => 200, openapi => $json );
     }
 
     # 503 from the platform means "not enabled" or "no model yet": pass
     # the reason on. Anything else is a fault between Koha and the
     # platform (a wrong token, a bad URL) and is logged, not shown.
     if ( $code == 503 ) {
-        my $detail = eval { $tx->res->json->{detail} } // 'Not available yet.';
+        my $detail = eval { $json->{detail} } // 'Not available yet.';
         return $c->render( status => 503, openapi => { error => $detail } );
     }
     $c->app->log->warn("BookRS: platform answered HTTP $code for $path");
@@ -159,6 +179,75 @@ sub _ask {
         status  => 502,
         openapi => { error => 'The recommendation service refused the request.' }
     );
+}
+
+# Because you searched: the patron's own latest catalogue searches, as
+# Koha keeps them when EnableOPACSearchHistory is on (search_history,
+# which the patron can clear from their account), each searched again by
+# meaning for this patron, less the books they rated. Koha's own table,
+# read by Koha's own code; only the words and the patron's hashed
+# reference go to the platform, which keeps neither.
+sub searched {
+    my $c = shift->openapi->valid_input or return;
+    my $patron = $c->stash('koha.user');
+    unless ($patron) {
+        return $c->render( status => 401, openapi => { error => 'Log in to see books like your searches.' } );
+    }
+    my $rows = $c->param('rows');
+    $rows = 1 unless defined $rows && $rows =~ /^\d+$/;
+    $rows = 1 if $rows < 1;
+    $rows = 2 if $rows > 2;
+    my $limit = _limit( $c, 6 );
+
+    my ( @words, %seen );
+    for my $desc ( recent_searches( $patron->borrowernumber ) ) {
+        my $q = search_words($desc);
+        next unless length($q) >= 3 && !$seen{ lc $q }++;
+        push @words, $q;
+        last if @words == $rows;
+    }
+    return $c->render( status => 200, openapi => { searches => 0, rows => [] } ) unless @words;
+
+    my $platform = _platform($c) or return;
+    my @out;
+    for my $q (@words) {
+        my ( $code, $json, $why ) = _call( $platform, $patron, '/patrons/me/search',
+            { q => $q, limit => $limit, exclude_rated => 'true' } );
+        return _answer( $c, $platform, '/patrons/me/search', $code, $json, $why ) unless $code == 200;
+        push @out, { query => $q, reordered => $json->{reordered} ? Mojo::JSON->true : Mojo::JSON->false,
+                     results => $json->{results} // [] };
+    }
+    $c->res->headers->cache_control('no-store, private');
+    return $c->render( status => 200, openapi => { searches => scalar @words, rows => \@out } );
+}
+
+# The patron's catalogue searches, newest first, as Koha described them
+# ("kw,wrdl: a boy wizard school,").
+sub recent_searches {
+    my ($borrowernumber) = @_;
+    my $rows = C4::Context->dbh->selectcol_arrayref(
+        q{SELECT query_desc FROM search_history WHERE userid = ? AND type = 'biblio' ORDER BY time DESC, id DESC LIMIT 50},
+        undef, $borrowernumber
+    );
+    return @{ $rows // [] };
+}
+
+# Koha's search index names, as they lead each part of a search's
+# description. Only these are stripped: "Harry Potter: A History" keeps
+# its colon.
+my $INDEX = qr/(?:kw|ti|au|su|su-[a-z]+|se|pb|pl|yr|nb|ns|ln|an|at|bc|lcn|callnum|cn-[a-z]+|ccode|itype|mc-[a-z]+)/;
+
+# The words of a search, without Koha's index names ("kw,wrdl:", "ti,phr:",
+# "su-to:"), quotes, or the trailing comma: "a boy wizard school".
+sub search_words {
+    my ($desc) = @_;
+    my $q = $desc // '';
+    $q =~ s/(?:^|\s)$INDEX(?:,[\w-]+)*:\s*/ /g;
+    $q =~ s/["\x{201C}\x{201D}]/ /g;
+    $q =~ s/[,;\s]+$//;
+    $q =~ s/^\s+//;
+    $q =~ s/\s+/ /g;
+    return substr( $q, 0, 300 );
 }
 
 1;

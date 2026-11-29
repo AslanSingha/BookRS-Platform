@@ -98,6 +98,10 @@
   /* Same rules again: popular in a genre, less the patron's own books,
    * opening on their favourite genre. */
   var PATRON_GENRE_ROUTE = script.getAttribute("data-patron-genre-route") || "";
+  /* Same rules again: books close in meaning to the patron's latest
+   * catalogue searches, which Koha keeps and the patron can clear. */
+  var PATRON_SEARCHED_ROUTE = script.getAttribute("data-patron-searched-route") || "";
+  var SEARCHED_ROWS = parseInt(script.getAttribute("data-searched-rows") || "1", 10);
   var FOR_YOU_URL = script.getAttribute("data-for-you-url") || "";
   var SEMANTIC_URL = script.getAttribute("data-semantic-url") || "";
   /* Lower than data-min-score on purpose: there the suggestions are
@@ -608,6 +612,45 @@
     }, function () { return null; });
   }
 
+  /* Rows of books close in meaning to the patron's latest searches,
+   * asked of Koha with the patron's session. Only books at least
+   * data-min-score close are kept, as for any suggestion nobody asked
+   * for; a row left with none is not shown. Resolves to the rows, or to
+   * none on any failure. */
+  function searchedRows(limit) {
+    if (!PATRON_SEARCHED_ROUTE || !(SEARCHED_ROWS > 0)) { return Promise.resolve([]); }
+    return fetch(PATRON_SEARCHED_ROUTE + "?limit=" + limit + "&rows=" + SEARCHED_ROWS, {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" }
+    }).then(function (r) {
+      if (!r.ok) { return { rows: [] }; }
+      return r.json();
+    }).then(function (data) {
+      return ((data && data.rows) || []).map(function (row) {
+        return { query: row.query, reordered: !!row.reordered,
+                 results: (row.results || []).filter(function (w) {
+                   return typeof w.score !== "number" || w.score >= MIN_SCORE;
+                 }) };
+      }).filter(function (row) { return row.query && row.results.length; });
+    }, function () { return []; });
+  }
+
+  /* Said plainly: the words the patron searched, and whether their
+   * ratings ordered the row. */
+  function searchedPanel(row) {
+    var panel = element("div", "bookrs-panel bookrs-searched");
+    panel.appendChild(element("h3", "bookrs-heading",
+      "Because you searched \u201C" + row.query + "\u201D"));
+    panel.appendChild(element("p", "bookrs-note", row.reordered
+      ? "Books close in meaning to your search, ordered by your ratings."
+      : "Books close in meaning to your search."));
+    var list = element("ul", "bookrs-list");
+    row.results.forEach(function (work) { list.appendChild(card(work)); });
+    panel.appendChild(list);
+    panel.appendChild(element("p", "bookrs-credit", "Chosen from your searches in this library"));
+    return panel;
+  }
+
   /* Genres as the library names them (Koha's collection code), with a
    * capital letter: "fantasy, paranormal" reads "Fantasy, paranormal". */
   function genreName(name) {
@@ -742,23 +785,42 @@
         return genrePanel(view.reason !== "anonymous" && view.reason !== "unavailable")
           .then(function (shelf) { if (shelf) { place(shelf); } });
       }
-      /* Only over a list made from the patron's own ratings: a visitor,
-       * or a patron with none, has nothing to be "because" of. */
-      if (!view.personal) { return genres(); }
-      return becauseRows(LIMIT).then(function (rows) {
-        rows.forEach(function (row) {
-          if (!row || !row.anchor || !row.results || !row.results.length) { return; }
-          place(becausePanel(row));
+      var loggedIn = view.reason !== "anonymous" && view.reason !== "unavailable";
+      var rows = Promise.resolve();
+      /* "Because you rated" only over a list made from the patron's own
+       * ratings: a visitor, or a patron with none, has nothing to be
+       * "because" of. */
+      if (view.personal) {
+        rows = rows.then(function () {
+          return becauseRows(LIMIT).then(function (found) {
+            found.forEach(function (row) {
+              if (!row || !row.anchor || !row.results || !row.results.length) { return; }
+              place(becausePanel(row));
+            });
+          });
         });
-        /* Under the rows: what readers like this patron liked. */
-        return readersLikeYou(LIMIT).then(function (readersView) {
-          if (!readersView) { return; }
-          var row = listPanel(readersView);
-          row.className += " bookrs-readers";
-          place(row);
-          if (readersView.has_more) { showMore(row, readersView); }
+      }
+      /* Any logged-in patron may have searched, rated or not. */
+      if (loggedIn) {
+        rows = rows.then(function () {
+          return searchedRows(LIMIT).then(function (found) {
+            found.forEach(function (row) { place(searchedPanel(row)); });
+          });
         });
-      }).then(genres);
+      }
+      /* Then what readers like this patron liked. */
+      if (view.personal) {
+        rows = rows.then(function () {
+          return readersLikeYou(LIMIT).then(function (readersView) {
+            if (!readersView) { return; }
+            var row = listPanel(readersView);
+            row.className += " bookrs-readers";
+            place(row);
+            if (readersView.has_more) { showMore(row, readersView); }
+          });
+        });
+      }
+      return rows.then(genres);
     }).catch(function () { /* the homepage works without us */ });
   }
 

@@ -391,6 +391,17 @@ class TestPersonalSearch:
         assert body["method"] == "none" and body["ratings_used"] == 0
         assert [w["id"] for w in body["results"]] == [ids[7], ids[8], ids[5], ids[6]]
 
+    def test_rated_books_can_be_left_out(self, client, searchable):
+        # A5, which the patron rated, is the closest of all by meaning.
+        sid, ids = searchable
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute("UPDATE embeddings SET vector = ARRAY[0.86, 0.51, 0.0]::real[] "
+                         "WHERE work_id = %s", (ids[4],))
+        vectors.CATALOGUE = vectors.CatalogueVectors()
+        assert ids[4] in [w["id"] for w in _search(client, sid, limit=5).json()["results"]]
+        got = [w["id"] for w in _search(client, sid, limit=5, exclude_rated=True).json()["results"]]
+        assert ids[4] not in got and set(got[:4]) == {ids[5], ids[6], ids[7], ids[8]}
+
     def test_taste_never_brings_in_a_book_the_words_did_not_find(self, client, searchable, monkeypatch):
         from bookrs.api import main
         sid, ids = searchable

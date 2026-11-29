@@ -1530,10 +1530,15 @@ def patron_search(
     q: str = Query(..., min_length=2, max_length=300),
     source_id: int = Query(..., ge=1),
     limit: int = Query(20, ge=1, le=50),
+    exclude_rated: bool = Query(
+        False, description="Leave out the books the patron rated, in any edition."),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
 ) -> dict:
     """Search by meaning, reordered by one patron's ratings.
+
+    ``exclude_rated``: for "Because you searched", where a book the patron
+    already rated is no news. A search the patron typed keeps them.
 
     The candidates are exactly what /search/semantic finds for the same
     words: the PERSONAL_SEARCH_POOL closest. Each is then scored
@@ -1597,9 +1602,15 @@ def patron_search(
         order = np.argsort(-combined, kind="stable")
         found = [found[j] for j in order]
 
-    ordered = _one_per_work(_collapse_editions(found), cosine, counts=counts)[:limit]
+    seen = []
+    if exclude_rated and ratings:
+        with pool.connection() as conn:
+            seen = _summaries(conn, [int(w) for w, _, _ in ratings])
+        own = {w.id for w in seen}
+        found = [w for w in found if w.id not in own]
+    ordered = _one_per_work(_collapse_editions(found), cosine, seen=seen, counts=counts)[:limit]
     with pool.connection() as conn:
-        ordered = _best_editions(conn, ordered, cosine)
+        ordered = _best_editions(conn, ordered, cosine, seen=seen)
     return {
         "query": q,
         "method": method,

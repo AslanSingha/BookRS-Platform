@@ -37,6 +37,15 @@ get '/search'          => sub { Koha::Plugin::Com::BookRS::Widget::Controller::s
 get '/because'         => sub { Koha::Plugin::Com::BookRS::Widget::Controller::because(shift) };
 get '/readers-like-you' => sub { Koha::Plugin::Com::BookRS::Widget::Controller::readers_like_you(shift) };
 get '/genre'           => sub { Koha::Plugin::Com::BookRS::Widget::Controller::genre(shift) };
+get '/searched'        => sub { Koha::Plugin::Com::BookRS::Widget::Controller::searched(shift) };
+
+# Koha's search_history, as recent_searches reads it, newest first: a
+# repeat, a search too short to mean anything, and an advanced search.
+our @HISTORY;
+{
+    no warnings 'redefine';
+    *Koha::Plugin::Com::BookRS::Widget::Controller::recent_searches = sub { @HISTORY };
+}
 
 my $t = Test::Mojo->new;
 app->log->level('fatal');
@@ -83,6 +92,13 @@ scenario( 'readers_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORRO
 scenario( 'genre_anonymous', $good, {}, '', '/genre' );
 scenario( 'genre_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
     '?genre=%20romance%20&limit=99', '/genre' );
+scenario( 'searched_anonymous', $good, {}, '', '/searched' );
+@HISTORY = ( 'kw,wrdl: "a boy wizard",', 'kw,wrdl: A boy wizard,', 'kw,wrdl: ab,',
+             'ti,phr: dune and au,wrdl: herbert,', 'kw,wrdl: poems,' );
+scenario( 'searched_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?rows=9&limit=2', '/searched' );
+@HISTORY = ();
+scenario( 'searched_nothing', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '', '/searched' );
 scenario( 'platform_down', { %$good, internal_api_url => 'http://127.0.0.1:9' }, { 'X-Test-Borrower' => 1 } );
 
 # What the plugin writes into every OPAC page, configured and not.

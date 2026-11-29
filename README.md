@@ -111,11 +111,11 @@ writes to Koha: it loads the UCSD test data).
 
 ## Not yet built
 
-- **The thesis's other homepage sections:** Trending Now (the UCSD
+- **The thesis's other homepage section:** Trending Now (the UCSD
   ratings' dates are the dates they were loaded, so "trending" would be
-  invented) and Because you searched. (Because you rated, Readers like
-  you, and Popular in your favourite genre with browsing by genre are
-  built.)
+  invented). The rest are built: Because you rated, Because you
+  searched, Readers like you, and Popular in your favourite genre with
+  browsing by genre.
 - **New books nobody has rated** get no ALS signal; only content can
   place them (`bookrs.evaluation.newbooks`: 18 times better than random
   on the full catalogue, but rarely the exact book).
@@ -515,6 +515,12 @@ to be restarted. With the scheduler running:
    the API holds those of readers with 5 or more ratings, at most 341 MB
    for 666,087 readers); until the first refit after migration 10 that
    row is not shown.
+   Any logged-in patron who searched the catalogue also gets **Because
+   you searched "…"**: their latest search (Koha keeps it in its search
+   history while `EnableOPACSearchHistory` is on, and the patron can
+   clear it), searched again by meaning, ordered by their ratings, less
+   the books they rated. The plugin reads that history inside Koha; the
+   platform receives only the words and keeps nothing.
    Under everything, for visitors too, **Browse by genre**: a button for
    each of the library's genres (Koha's collection codes) and that
    genre's most-rated books. A patron's opens on their favourite genre,

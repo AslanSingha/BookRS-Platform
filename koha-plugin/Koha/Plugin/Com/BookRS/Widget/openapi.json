@@ -497,5 +497,94 @@
         }
       }
     }
+  },
+  "/searched": {
+    "get": {
+      "x-mojo-to": "Com::BookRS::Widget::Controller#searched",
+      "operationId": "bookrsBecauseYouSearched",
+      "tags": [
+        "bookrs"
+      ],
+      "summary": "Books close in meaning to the logged-in patron's latest catalogue searches",
+      "description": "The patron's latest catalogue searches, as Koha keeps them in its search history (EnableOPACSearchHistory; the patron can clear it), each searched again by meaning and ordered by the patron's ratings, less the books they rated. Only the words and the patron's hashed reference reach the platform, which keeps neither. Identity as for /recommendations.",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "description": "Books per row (default 6)."
+        },
+        {
+          "name": "rows",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "Rows, one per recent search (default 1)."
+        }
+      ],
+      "produces": [
+        "application/json"
+      ],
+      "responses": {
+        "200": {
+          "description": "Rows, each with the words searched",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "searches": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "description": "Bad request",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "401": {
+          "description": "Not logged in",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "500": {
+          "description": "Internal error",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "502": {
+          "description": "BookRS-Platform could not answer",
+          "schema": {
+            "type": "object"
+          }
+        },
+        "503": {
+          "description": "Not configured, or no model yet",
+          "schema": {
+            "type": "object"
+          }
+        }
+      }
+    }
   }
 }

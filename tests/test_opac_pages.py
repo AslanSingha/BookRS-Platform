@@ -722,3 +722,63 @@ class TestBrowseByGenre:
         out = run(page=MAIN_COLUMN, routes={f"{API}/genres?": {"status": 200, "body": {"genres": []}},
                                             **POPULAR})
         assert not find(out["body"], cls="bookrs-genres")
+
+
+SEARCHED = "/api/v1/contrib/bookrs/searched"
+
+
+def searched(*rows, reordered=True):
+    return {"status": 200, "body": {"searches": len(rows), "rows": [
+        {"query": q, "reordered": reordered, "results": [
+            {"title": t, "authors": [f"Author of {t}"], "biblionumber": str(600 + i), "score": s}
+            for i, (t, s) in enumerate(found)]} for q, found in rows]}}
+
+
+class TestBecauseYouSearched:
+    ROWS = searched(("chinese war strategy", (("Art of War", 0.71), ("Wiles of War", 0.66),
+                                               ("Far Away", 0.40))))
+
+    def test_after_because_you_rated_before_readers_like_you(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_because_route=BECAUSE,
+                  patron_searched_route=SEARCHED, patron_readers_route=READERS,
+                  routes={ROUTE: personal(), BECAUSE: TestBecauseYouRated.ROWS,
+                          SEARCHED: self.ROWS, READERS: readers_page("Liked A"), **POPULAR})
+        main = find(out["body"], cls="maincontent")[0]
+        heads = [text(find(p, cls="bookrs-heading")[0]) for p in main["children"][:5]]
+        assert heads == ["Recommended for you", "Because you rated The Hobbit",
+                         "Because you rated Dune", "Because you searched “chinese war strategy”",
+                         "Readers like you also liked"]
+        row = main["children"][3]
+        # Below data-min-score (0.55): not shown, as no unasked suggestion is.
+        assert titles(row) == ["Art of War", "Wiles of War"]
+        assert text(find(row, cls="bookrs-note")[0]) == (
+            "Books close in meaning to your search, ordered by your ratings.")
+        assert text(find(row, cls="bookrs-credit")[0]) == "Chosen from your searches in this library"
+
+    def test_asked_of_koha_with_the_session(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
+                  routes={ROUTE: personal(), SEARCHED: self.ROWS, **POPULAR})
+        asked = [r for r in out["requests"] if SEARCHED in r["url"]]
+        assert [r["url"] for r in asked] == [SEARCHED + "?limit=6&rows=1"]
+        assert asked[0]["credentials"] == "same-origin"
+
+    def test_a_patron_with_no_ratings_still_sees_their_search(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
+                  routes={ROUTE: personal("none", 0),
+                          SEARCHED: searched(("poems", (("Odes", 0.6),)), reordered=False),
+                          **POPULAR})
+        panel = find(out["body"], cls="bookrs-searched")[0]
+        assert titles(panel) == ["Odes"]
+        assert text(find(panel, cls="bookrs-note")[0]) == "Books close in meaning to your search."
+
+    def test_a_visitor_is_never_asked(self):
+        out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
+                  routes={ROUTE: {"status": 401, "body": {}}, SEARCHED: self.ROWS, **POPULAR})
+        assert not any(SEARCHED in r["url"] for r in out["requests"])
+
+    def test_nothing_close_or_a_failure_shows_no_row(self):
+        for answer in (searched(("coding", (("Far", 0.3),))), {"status": 502, "body": {}},
+                       {"network_error": True}, searched()):
+            out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
+                      routes={ROUTE: personal(), SEARCHED: answer, **POPULAR})
+            assert not find(out["body"], cls="bookrs-searched")

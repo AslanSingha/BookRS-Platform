@@ -221,7 +221,7 @@ def test_because_passes_the_patron_through_and_clamps_the_rows(results):
 
 def test_every_route_resolves(results):
     assert results[0]["routes"]["every"] == {"/recommendations": 1, "/search": 1, "/because": 1,
-                                             "/readers-like-you": 1, "/genre": 1}
+                                             "/readers-like-you": 1, "/genre": 1, "/searched": 1}
 
 
 def test_the_page_is_told_about_the_because_route_too(results):
@@ -274,6 +274,35 @@ def test_the_page_is_told_about_the_genre_route_too(results):
     off = results[0]["opac_js_not_personal"]["attrs"]
     assert on["data-patron-genre-route"] == "/api/v1/contrib/bookrs/genre"
     assert "data-patron-genre-route" not in off
+
+
+def test_searched_needs_a_logged_in_patron(results):
+    r = results[0]["searched_anonymous"]
+    assert r["status"] == 401 and "Log in" in r["body"]["error"]
+
+
+def test_searched_takes_the_latest_distinct_searches_in_plain_words(results):
+    """Index names and quotes go, a repeat (any case) and a two-letter
+    search are skipped, and at most two rows are asked for. The platform
+    answered each (no vectors here, so no books)."""
+    r = results[0]["searched_patron"]
+    assert r["status"] == 200, r
+    assert r["body"]["searches"] == 2
+    assert [row["query"] for row in r["body"]["rows"]] == ["a boy wizard", "dune and herbert"]
+    assert all(row["results"] == [] and row["reordered"] is False for row in r["body"]["rows"])
+    assert r["cache_control"] == "no-store, private"
+
+
+def test_searched_with_no_history_asks_nothing(results):
+    r = results[0]["searched_nothing"]
+    assert r["status"] == 200 and r["body"] == {"searches": 0, "rows": []}
+
+
+def test_the_page_is_told_about_the_searched_route_too(results):
+    on = results[0]["opac_js_configured"]["attrs"]
+    off = results[0]["opac_js_not_personal"]["attrs"]
+    assert on["data-patron-searched-route"] == "/api/v1/contrib/bookrs/searched"
+    assert "data-patron-searched-route" not in off
 
 
 def test_show_more_pages_through_koha(results):
