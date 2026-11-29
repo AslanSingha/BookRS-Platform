@@ -61,7 +61,7 @@
    * this selector says where to read it. Koha does not need it. */
   var QUERY_INPUT = script.getAttribute("data-query-input") || "";
   var HEADING_RESCUE = script.getAttribute("data-heading-rescue") || "Closest by meaning";
-  var HEADING_RELATED = script.getAttribute("data-heading-related") || "Also related by subject";
+  var HEADING_RELATED = script.getAttribute("data-heading-related") || "Also related in meaning";
   var HEADING_CONTENT = "Related in this catalogue";
   /* What readers did is what the factors were learned from, which the
    * API reports with each answer (collaborative_signal). An answer that
@@ -313,7 +313,7 @@
     var panel = element("div", "bookrs-panel bookrs-rescue");
     panel.appendChild(element("h3", "bookrs-heading", HEADING_RESCUE));
     panel.appendChild(element("p", "bookrs-note",
-      "Nothing matched \u201c" + query + "\u201d exactly. These are the closest by subject:"));
+      "Nothing matched \u201c" + query + "\u201d exactly. These are the closest in meaning:"));
     var list = element("ul", "bookrs-list");
     results.forEach(function (work) { list.appendChild(card(work)); });
     panel.appendChild(list);
