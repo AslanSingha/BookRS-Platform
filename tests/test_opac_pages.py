@@ -25,11 +25,11 @@ API = "http://bookrs.test"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
 
 
-def run(path="/", search="", page=(), routes=None, **attributes):
+def run(path="/", search="", page=(), routes=None, clicks=(), **attributes):
     attrs = {"data-api": API, "data-source-id": "54",
              **{"data-" + k.replace("_", "-"): v for k, v in attributes.items()}}
     payload = json.dumps({"path": path, "search": search, "page": list(page),
-                          "routes": routes or {}, "attributes": attrs})
+                          "routes": routes or {}, "attributes": attrs, "clicks": list(clicks)})
     out = subprocess.run(["node", str(HARNESS), payload], capture_output=True,
                          text=True, timeout=30)
     assert out.returncode == 0, out.stderr
@@ -283,6 +283,74 @@ class TestForYouPage:
                           f"{API}/works/popular": {"status": 503, "body": {}}})
         assert text(find(out["body"], id="bookrs-for-you")[0]) == \
             "Recommendations are not available right now."
+
+
+def page_of(*titles, start, more):
+    """A page of a longer list: its own record numbers, and whether more follow."""
+    return {"status": 200, "body": {"method": "full", "ratings_used": 40, "explanation": "...",
+                                    "has_more": more, "results": [
+        {"title": t, "authors": [f"Author of {t}"], "biblionumber": str(start + i)}
+        for i, t in enumerate(titles)]}}
+
+
+class TestShowMore:
+    FIRST = page_of("Mine A", "Mine B", start=1, more=True)
+
+    def _run(self, routes, clicks=("bookrs-show-more",), **kw):
+        return run(path="/cgi-bin/koha/opac-page.pl", page=FOR_YOU, patron_route=ROUTE,
+                   clicks=list(clicks), routes={**routes, **POPULAR}, **kw)
+
+    def test_a_list_with_more_offers_to_show_more(self):
+        out = self._run({ROUTE: self.FIRST}, clicks=())
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert text(find(holder, cls="bookrs-show-more")[0]) == "Show more"
+        assert text(find(holder, cls="bookrs-count")[0]) == "Showing 2 books."
+
+    def test_show_more_adds_the_next_page_to_the_same_list(self):
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": page_of("Mine C", start=3, more=True)})
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        lists = find(holder, cls="bookrs-list")
+        assert len(lists) == 1 and titles(lists[0]) == ["Mine A", "Mine B", "Mine C"]
+        assert text(find(holder, cls="bookrs-count")[0]) == "Showing 3 books."
+        asked = [r for r in out["requests"] if "offset=2" in r["url"]]
+        assert asked and asked[0]["credentials"] == "same-origin"     # through Koha
+        assert text(find(holder, cls="bookrs-show-more")[0]) == "Show more"
+
+    def test_the_last_page_takes_the_button_away(self):
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": page_of("Mine C", start=3, more=False)})
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert not find(holder, cls="bookrs-show-more")
+        assert titles(holder) == ["Mine A", "Mine B", "Mine C"]
+
+    def test_a_list_without_more_has_no_button(self):
+        out = self._run({ROUTE: page_of("Mine A", start=1, more=False)}, clicks=())
+        assert not find(out["body"], cls="bookrs-show-more")
+
+    def test_a_book_already_shown_is_not_added_twice(self):
+        again = {"status": 200, "body": {"method": "full", "ratings_used": 40, "has_more": True,
+                 "results": [{"title": "Mine B", "authors": [], "biblionumber": "2"},
+                             {"title": "Mine C", "authors": [], "biblionumber": "3"}]}}
+        out = self._run({ROUTE: self.FIRST, ROUTE + "?limit=24&offset=2": again})
+        assert titles(find(out["body"], id="bookrs-for-you")[0]) == ["Mine A", "Mine B", "Mine C"]
+
+    def test_a_failure_offers_to_try_again(self):
+        out = self._run({ROUTE: self.FIRST,
+                         ROUTE + "?limit=24&offset=2": {"status": 502, "body": {}}})
+        holder = find(out["body"], id="bookrs-for-you")[0]
+        assert text(find(holder, cls="bookrs-show-more")[0]) == "Could not load more. Try again"
+        assert titles(holder) == ["Mine A", "Mine B"]
+
+    def test_a_visitor_pages_the_popular_list(self):
+        popular_more = {f"{API}/works/popular": {"status": 200, "body": {
+            "has_more": True, "results": books("Pop A", "Pop B")}}}
+        second = {f"{API}/works/popular?limit=24&source_id=54&offset=2": {"status": 200, "body": {
+            "has_more": False, "results": [{"title": "Pop C", "authors": [], "biblionumber": "9"}]}}}
+        out = run(path="/cgi-bin/koha/opac-page.pl", page=FOR_YOU, patron_route=ROUTE,
+                  clicks=["bookrs-show-more"],
+                  routes={ROUTE: {"status": 401, "body": {}}, **popular_more, **second})
+        assert titles(find(out["body"], id="bookrs-for-you")[0]) == ["Pop A", "Pop B", "Pop C"]
 
 
 SEMANTIC = [{"tag": "div", "id": "bookrs-semantic-search"}]

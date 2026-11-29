@@ -17,6 +17,15 @@
           "minimum": 1,
           "maximum": 24,
           "description": "How many books to return (default 10)."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199,
+          "description": "How many books of the list to skip: the next page, for \"Show more\" (default 0)."
         }
       ],
       "produces": [
@@ -42,6 +51,12 @@
                 "items": {
                   "type": "object"
                 }
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "has_more": {
+                "type": "boolean"
               }
             }
           }

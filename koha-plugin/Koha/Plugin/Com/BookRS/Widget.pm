@@ -13,7 +13,7 @@ use base qw(Koha::Plugins::Base);
 use C4::Context;
 use Koha::ContentSecurityPolicy;
 
-our $VERSION = "0.5.0";
+our $VERSION = "0.6.0";
 
 our $metadata = {
     name            => 'BookRS recommendations',

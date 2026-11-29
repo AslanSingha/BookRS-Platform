@@ -100,6 +100,8 @@
   var PAGE_MIN_SCORE = parseFloat(script.getAttribute("data-page-min-score") || "0.35");
   var LOGIN_URL = "/cgi-bin/koha/opac-user.pl";
   var FOR_YOU_LIMIT = 24;
+  /* How deep "Show more" goes: the platform pages a list no further. */
+  var LIST_MAX = 200;
   if (!API) { return; }
 
   /* Koha detail pages carry the record id in the query string. Other
@@ -231,7 +233,9 @@
       ".bookrs-more{display:inline-block;margin-top:.6em;font-size:.9em}",
       ".bookrs-search{display:flex;gap:.5em;margin:0 0 1em;flex-wrap:wrap}",
       ".bookrs-search-input{flex:1 1 18em;padding:.45em .6em;font-size:1em}",
-      ".bookrs-offer{margin:.5em 0;font-size:.95em}"
+      ".bookrs-offer{margin:.5em 0;font-size:.95em}",
+      ".bookrs-count{margin:.8em 0 .3em;font-size:.85em;color:#555}",
+      ".bookrs-show-more{padding:.45em 1.2em;font-size:.95em;cursor:pointer}"
     ].join("");
     document.head.appendChild(css);
   }
@@ -369,9 +373,9 @@
   /* The patron's own list, asked of Koha with the patron's session.
    * Resolves to the answer, or to null when nobody is logged in;
    * rejects when the route is off or cannot answer. */
-  function mine(limit) {
+  function mine(limit, offset) {
     if (!PATRON_ROUTE) { return Promise.reject(new Error("off")); }
-    return fetch(PATRON_ROUTE + "?limit=" + limit, {
+    return fetch(PATRON_ROUTE + "?limit=" + limit + (offset ? "&offset=" + offset : ""), {
       credentials: "same-origin",
       headers: { "Accept": "application/json" }
     }).then(function (r) {
@@ -381,9 +385,10 @@
     });
   }
 
-  function popular(limit) {
+  function popular(limit, offset) {
     var path = "/works/popular?limit=" + limit;
     if (SOURCE_ID) { path += "&source_id=" + encodeURIComponent(SOURCE_ID); }
+    if (offset) { path += "&offset=" + offset; }
     return request(path);
   }
 
@@ -403,11 +408,17 @@
   /* reason: "anonymous" (nobody logged in) or "unavailable" (the
    * personal route is off, or could not answer). Only the first earns
    * an invitation to log in. */
+  /* next(offset): the following page of the same list, from the same
+   * place, for "Show more". */
   function personalOrPopular(limit) {
+    function page(data) {
+      return { results: (data && data.results) || [], has_more: !!(data && data.has_more) };
+    }
     function fallback(reason) {
       return popular(limit).then(function (data) {
         return { personal: false, reason: reason, heading: "Popular in this library",
-                 note: "", results: data.results || [] };
+                 note: "", results: data.results || [], has_more: !!data.has_more,
+                 next: function (offset) { return popular(limit, offset).then(page); } };
       });
     }
     return mine(limit).then(function (data) {
@@ -418,8 +429,64 @@
       var own = data.method !== "none";
       return { personal: own, reason: own ? null : "unrated",
                heading: own ? "Recommended for you" : "Popular in this library",
-               note: personalNote(data), results: data.results || [] };
+               note: personalNote(data), results: data.results || [],
+               has_more: !!data.has_more,
+               next: function (offset) { return mine(limit, offset).then(page); } };
     }, function () { return fallback("unavailable"); });
+  }
+
+  function childWithClass(node, className) {
+    for (var i = 0; i < node.children.length; i++) {
+      if ((" " + node.children[i].className + " ").indexOf(" " + className + " ") !== -1) {
+        return node.children[i];
+      }
+    }
+    return null;
+  }
+
+  function showingText(n) {
+    return "Showing " + n + (n === 1 ? " book" : " books") + ".";
+  }
+
+  /* "Show more" under a list that has a next page: each press adds the
+   * next page to the same list, in place, until there is no more or
+   * LIST_MAX books are shown. A book already on the page is not added
+   * twice (a rating given meanwhile can shift the list). */
+  function showMore(panel, view) {
+    var list = childWithClass(panel, "bookrs-list");
+    var credit = childWithClass(panel, "bookrs-credit");
+    var seen = {};
+    view.results.forEach(function (w) { seen[w.biblionumber] = true; });
+    var shown = view.results.length;
+    var asked = shown;
+    var count = element("p", "bookrs-count", showingText(shown));
+    var button = element("button", "bookrs-show-more", "Show more");
+    button.setAttribute("type", "button");
+    panel.insertBefore(count, credit);
+    panel.insertBefore(button, credit);
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      button.textContent = "Loading\u2026";
+      view.next(asked).then(function (page) {
+        asked += page.results.length;
+        page.results.forEach(function (work) {
+          if (seen[work.biblionumber]) { return; }
+          seen[work.biblionumber] = true;
+          list.appendChild(card(work));
+          shown += 1;
+        });
+        count.textContent = showingText(shown);
+        if (!page.has_more || !page.results.length || asked >= LIST_MAX) {
+          panel.removeChild(button);
+          return;
+        }
+        button.disabled = false;
+        button.textContent = "Show more";
+      }, function () {
+        button.disabled = false;
+        button.textContent = "Could not load more. Try again";
+      });
+    });
   }
 
   function listPanel(view, credit, noHeading) {
@@ -520,7 +587,11 @@
       }
       /* The page's own title already says "Recommended for you"; the
        * panel repeats a heading only when it says something else. */
-      if (view.results.length) { host.appendChild(listPanel(view, null, view.personal)); }
+      if (view.results.length) {
+        var panel = listPanel(view, null, view.personal);
+        host.appendChild(panel);
+        if (view.has_more && view.next) { showMore(panel, view); }
+      }
       else { host.appendChild(element("p", "bookrs-note", "There are no recommendations yet.")); }
     }).catch(function () {
       clear(host);

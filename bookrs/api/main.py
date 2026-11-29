@@ -325,16 +325,32 @@ def _job_status(job, source_id, every, started, finished, ok, detail) -> dict:
 
 # Declared before /works/{work_id}: that path matches any segment, so a
 # later declaration would never be reached.
+#: How deep a list of recommendations can be paged ("Show more"). Past a
+#: couple of hundred, a ranked list is no longer telling a reader
+#: anything the catalogue's own browsing would not.
+LIST_MAX = 200
+
+
+def _page(recs, offset: int, limit: int) -> tuple[list, bool]:
+    """One page of a ranked list made ``offset + limit`` long, and whether
+    another page follows. The list is made whole each time and sliced, so
+    page two is exactly what a longer first page would have held."""
+    page = recs[offset:offset + limit]
+    return page, len(recs) == offset + limit and offset + limit < LIST_MAX
+
+
 @app.get("/works/popular")
 def popular_works(
     source_id: int = Query(..., ge=1),
     limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
 ) -> dict:
     """The works most readers of this library chose, one edition each.
 
     What the OPAC shows someone who is not logged in, or who has rated
     nothing yet. Public: it is the same for every caller and says
-    nothing about anyone.
+    nothing about anyone. Paged with ``offset``; ``has_more`` says
+    whether a next page exists (up to LIST_MAX books).
     """
     from bookrs.recommend.personal import recommend
 
@@ -344,9 +360,11 @@ def popular_works(
             raise HTTPException(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
-        recs, _ = recommend(space, [], limit)
-        works = [queries.get_work(conn, r.work_id) for r in recs]
-    return {"results": [_summary(w) for w in works if w is not None]}
+        recs, _ = recommend(space, [], min(offset + limit, LIST_MAX))
+        page, more = _page(recs, offset, limit)
+        works = [queries.get_work(conn, r.work_id) for r in page]
+    return {"offset": offset, "has_more": more,
+            "results": [_summary(w) for w in works if w is not None]}
 
 
 @app.get("/works/{work_id}")
@@ -817,12 +835,15 @@ def patron_recommendations(
     response: Response,
     source_id: int = Query(..., ge=1),
     limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
 ) -> dict:
     """What one patron should read next, from their ratings in the library.
 
-    Called by Koha, not by a browser; see the comment above.
+    Called by Koha, not by a browser; see the comment above. Paged with
+    ``offset`` ("Show more"); ``has_more`` says whether a next page
+    exists, up to LIST_MAX books.
     """
     from bookrs.recommend.personal import METHODS, load_ratings, recommend
 
@@ -837,7 +858,8 @@ def patron_recommendations(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
         ratings = load_ratings(conn, source_id, x_bookrs_patron)
-        recs, method = recommend(space, ratings, limit)
+        recs, method = recommend(space, ratings, min(offset + limit, LIST_MAX))
+        recs, more = _page(recs, offset, limit)
         works = [(r, queries.get_work(conn, r.work_id)) for r in recs]
 
     results = []
@@ -851,6 +873,8 @@ def patron_recommendations(
         "method": method,
         "explanation": METHODS[method],
         "ratings_used": len(ratings),
+        "offset": offset,
+        "has_more": more,
         "results": results,
     }
 

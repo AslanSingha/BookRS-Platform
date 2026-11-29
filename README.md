@@ -498,6 +498,8 @@ to be restarted. With the scheduler running:
    in subject to the books they most recently gave 4 or 5 stars, one
    row per book (two at most). No refit happened: a patron's place
    among the books is computed from their ratings at each request.
+   The *More recommended for you* page shows 24 books, and **Show more**
+   adds the next 24 in place, up to 200.
 6. Rate two more and read again: the list changes, and from five
    ratings the note reads *Based on your 5 ratings*.
 7. Retrain: `docker compose exec schedule-refit python -m bookrs.schedule refit --now`.

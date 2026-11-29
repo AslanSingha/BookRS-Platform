@@ -228,3 +228,16 @@ def test_the_page_is_told_about_the_because_route_too(results):
     off = results[0]["opac_js_not_personal"]["attrs"]
     assert on["data-patron-because-route"] == "/api/v1/contrib/bookrs/because"
     assert "data-patron-because-route" not in off
+
+
+def test_show_more_pages_through_koha(results):
+    """offset reaches the platform: page two is books 3-4 of the list."""
+    first = [w["id"] for w in results[0]["patron"]["body"]["results"]]
+    two = results[0]["page_two"]["body"]
+    assert two["offset"] == 2 and [w["id"] for w in two["results"]] == first[2:4]
+
+
+def test_an_offset_past_the_end_is_clamped_not_refused(results):
+    r = results[0]["page_far"]
+    assert r["status"] == 200 and r["body"]["offset"] == 199
+    assert r["body"]["results"] == [] and r["body"]["has_more"] is False

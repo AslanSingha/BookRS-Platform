@@ -59,6 +59,10 @@ Node.prototype.removeChild = function (child) {
   if (at === -1) { throw new Error("removeChild: not a child"); }
   this.children.splice(at, 1); child.parentNode = null; return child;
 };
+Node.prototype.addEventListener = function (type, fn) {
+  this._on = this._on || {};
+  (this._on[type] = this._on[type] || []).push(fn);
+};
 Node.prototype.getAttribute = function (n) { return n in this.attributes ? this.attributes[n] : null; };
 Node.prototype.setAttribute = function (n, v) { this.attributes[n] = String(v); };
 
@@ -152,6 +156,17 @@ function dump(n) {
   if (n.children.length) { out.children = n.children.map(dump); }
   return out;
 }
-setTimeout(function () {
+// After the page settles, press each element named in input.clicks (by
+// class, the first one found), letting the page settle after each.
+function settle() { return new Promise(function (r) { setTimeout(r, 20); }); }
+(async function () {
+  await settle();
+  for (const cls of input.clicks || []) {
+    const n = select(html, "." + cls);
+    if (n && n._on && n._on.click) {
+      n._on.click.forEach(function (f) { f({ preventDefault: function () {} }); });
+    }
+    await settle();
+  }
   process.stdout.write(JSON.stringify({ body: dump(body), requests: requests }));
-}, 20);
+})();

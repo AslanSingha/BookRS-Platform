@@ -32,8 +32,18 @@ sub patron_reference {
 
 sub recommendations {
     my $c = shift->openapi->valid_input or return;
-    return _ask( $c, '/patrons/me/recommendations', { limit => _limit( $c, 10 ) },
+    return _ask( $c, '/patrons/me/recommendations', { limit => _limit( $c, 10 ), offset => _offset($c) },
         'Log in to see recommendations made for you.' );
+}
+
+# Where the next page starts, for "Show more": 0 to 199, as the platform
+# pages at most 200 books.
+sub _offset {
+    my ($c) = @_;
+    my $offset = $c->param('offset');
+    $offset = 0 unless defined $offset && $offset =~ /^\d+$/;
+    $offset = 199 if $offset > 199;
+    return $offset;
 }
 
 # Search by meaning, reordered by this patron's taste. Same identity

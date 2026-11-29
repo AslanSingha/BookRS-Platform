@@ -61,6 +61,8 @@ scenario( 'anonymous', $good );
 scenario( 'patron',    $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} } );
 scenario( 'limit',     $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?limit=2' );
 scenario( 'limit_out_of_range', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?limit=999' );
+scenario( 'page_two',  $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?limit=2&offset=2' );
+scenario( 'page_far',  $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?offset=99999' );
 scenario( 'stranger',  $good, { 'X-Test-Borrower' => 999999 } );
 scenario( 'unconfigured', { %$good, service_token => '' }, { 'X-Test-Borrower' => 1 } );
 scenario( 'wrong_token',  { %$good, service_token => 'guess' }, { 'X-Test-Borrower' => 1 } );

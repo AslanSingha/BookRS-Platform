@@ -137,6 +137,39 @@ class TestWhatComesBack:
         assert _get(client, sid, limit=1).json()["results"][0]["id"] == ids[6]
 
 
+class TestShowMore:
+    """Lists are paged: page two is what a longer page one would hold."""
+
+    def test_pages_join_into_the_longer_list(self, client, library):
+        sid, _ = library
+        whole = [w["id"] for w in _get(client, sid, limit=6).json()["results"]]
+        one = _get(client, sid, limit=3).json()
+        two = _get(client, sid, limit=3, offset=3).json()
+        assert [w["id"] for w in one["results"] + two["results"]] == whole
+        assert one["has_more"] is True and one["offset"] == 0 and two["offset"] == 3
+
+    def test_the_last_page_says_so(self, client, library):
+        sid, _ = library
+        # 12 records, 5 rated, Catching Fire in two editions: 6 books left.
+        last = _get(client, sid, limit=4, offset=4).json()
+        assert len(last["results"]) == 2 and last["has_more"] is False
+        assert _get(client, sid, limit=4, offset=8).json()["results"] == []
+
+    def test_no_further_than_list_max(self, client, library, monkeypatch):
+        from bookrs.api import main
+        sid, _ = library
+        monkeypatch.setattr(main, "LIST_MAX", 4)
+        assert _get(client, sid, limit=2, offset=2).json()["has_more"] is False
+
+    def test_the_popular_list_pages_the_same_way(self, client, library):
+        sid, _ = library
+        whole = [w["id"] for w in client.get("/works/popular",
+                                             params={"source_id": sid, "limit": 4}).json()["results"]]
+        two = client.get("/works/popular",
+                         params={"source_id": sid, "limit": 2, "offset": 2}).json()
+        assert [w["id"] for w in two["results"]] == whole[2:] and two["has_more"] is True
+
+
 class TestPopular:
     """What a visitor sees: public, the same for everyone."""
 
