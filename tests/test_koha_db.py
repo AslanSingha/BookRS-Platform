@@ -413,3 +413,14 @@ class TestTheCommand:
         with pytest.raises(SystemExit):
             self._run(monkeypatch, k, "--changes", "--full-every", "daily")
         assert k.queries == []
+
+
+class TestSessionTimeZone:
+    """Both Koha reads see times in UTC whatever zone Koha is set to."""
+
+    def test_both_reads_pin_the_session_to_utc(self):
+        import inspect
+        from bookrs.ingestion import direct, koha_db
+        assert direct.KOHA_SESSION_UTC == "SET time_zone = '+00:00'"
+        assert "init_command=KOHA_SESSION_UTC" in inspect.getsource(direct.main)
+        assert "init_command=KOHA_SESSION_UTC" in inspect.getsource(koha_db.main)

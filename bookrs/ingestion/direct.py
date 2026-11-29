@@ -97,6 +97,14 @@ _KOHA_REVIEWS = """
 # starts from this moment as the same clock that stamps ratings saw it.
 _KOHA_NOW = "SELECT NOW()"
 
+# Koha's timestamp columns hold real instants and MySQL shows them in the
+# session's time zone. Pinning this read's session to UTC keeps the times
+# stored here, and the watermark compared against Koha's clock, the same
+# instants whatever time zone the library's server or Koha is set to; the
+# plugin's live ratings send UNIX_TIMESTAMP, which is UTC too. This sets a
+# setting of this connection only and writes nothing to Koha.
+KOHA_SESSION_UTC = "SET time_zone = '+00:00'"
+
 _KOHA_RATINGS_SINCE = """
     SELECT borrowernumber, biblionumber, rating_value, timestamp
     FROM ratings
@@ -567,6 +575,7 @@ def main() -> int:
         database=u.path.lstrip("/"),
         read_default_group=None,
         cursorclass=pymysql.cursors.SSCursor,
+        init_command=KOHA_SESSION_UTC,
     )
     pseudonym = _Pseudonymiser(secret)
     try:

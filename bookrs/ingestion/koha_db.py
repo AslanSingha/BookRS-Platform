@@ -576,7 +576,7 @@ def main() -> int:
     import psycopg
 
     from bookrs.db.migrations import apply_migrations
-    from bookrs.ingestion.direct import CHANGES_MARGIN, choose_read
+    from bookrs.ingestion.direct import CHANGES_MARGIN, KOHA_SESSION_UTC, choose_read
 
     ap = argparse.ArgumentParser(
         prog="bookrs.ingestion.koha_db",
@@ -626,7 +626,8 @@ def main() -> int:
     koha = pymysql.connect(host=u.hostname, port=u.port or 3306,
                            user=unquote(u.username or ""),
                            password=unquote(u.password or ""),
-                           database=u.path.lstrip("/"))
+                           database=u.path.lstrip("/"),
+                           init_command=KOHA_SESSION_UTC)
     secret = os.environ.get("BOOKRS_PATRON_SECRET", "")
     if a.loans and not secret:
         ap.error("BOOKRS_PATRON_SECRET must be set to read circulation")
