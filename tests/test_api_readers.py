@@ -111,9 +111,15 @@ def test_a_patron_with_no_ratings_gets_an_empty_list(client, library):
 
 
 def test_without_stored_readers_an_empty_list(client, library):
+    # A library refitted before migration 10. The API's startup may
+    # already hold the vectors (only a refit makes it look again), so the
+    # test waits for the startup to finish and then forgets them.
+    from bookrs.api import main
     sid, _ = library
     with psycopg.connect(TEST_DATABASE_URL) as conn:
         conn.execute("DELETE FROM patron_factors")
+    client.app.state.warm.join(10)
+    main._readers = main._ReaderCache()
     d = _get(client, sid).json()
     assert d["readers"] == 0 and d["results"] == []
 
