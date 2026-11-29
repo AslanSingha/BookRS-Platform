@@ -135,8 +135,8 @@ class TestPlaceReader:
 
 class TestReaderScores:
     def test_the_weights_on_the_rated_only_solve(self):
-        got = [rated_only_weight(n) for n in (1, 2, 3, 9, 10, 19, 20, 500)]
-        assert got == [0.75, 0.75, 0.5, 0.5, 0.5, 0.5, 0.25, 0.25]
+        got = [rated_only_weight(n) for n in (1, 2, 3, 4, 5, 19, 20, 500)]
+        assert got == [1.0, 1.0, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]
 
     def test_no_usable_ratings_is_no_scores(self):
         assert reader_scores({}, _space()) == (None, "none")
@@ -147,11 +147,18 @@ class TestReaderScores:
         for n, want in ((1, "few"), (4, "few"), (5, "full"), (25, "full")):
             assert reader_scores({100 + j: 9.0 for j in range(n)}, s)[1] == want, n
 
-    def test_the_rated_only_solve_always_has_some_say(self):
+    def test_from_twenty_it_is_the_full_solve_alone(self):
         s = _space()
-        conf = {100 + j: float(3 + 2 * (j % 5)) for j in range(40)}
+        conf = {100 + j: float(3 + 2 * (j % 5)) for j in range(20)}
         x, _ = place_reader(conf, s)
-        assert reader_scores(conf, s)[0] != pytest.approx(s.factors @ x, rel=1e-3)
+        assert reader_scores(conf, s)[0] == pytest.approx(s.factors @ x, rel=1e-5, abs=1e-5)
+
+    def test_with_one_rating_it_is_the_rated_only_solve_alone(self):
+        s = _space()
+        x, method = place_reader({100: 9.0}, s)
+        assert method == "few"
+        assert reader_scores({100: 9.0}, s)[0] == pytest.approx(s.factors @ x, rel=1e-5,
+                                                                  abs=1e-5)
 
     def test_it_is_the_blend_that_was_measured(self):
         """Same scores as the evaluation's mix of its two batch solves."""
@@ -166,7 +173,10 @@ class TestReaderScores:
                  ([0] * n, [s.index[w] for w in conf])), shape=(1, len(s)))
             rated = fold_in(given, s.factors, 0.1, None) @ s.factors.T
             full = fold_in(given, s.factors, 0.1, s.gram) @ s.factors.T
-            want = blend(rated_only_weight(n), rated, full)[0]
+            w = rated_only_weight(n)
+            # The evaluation's solves(b): one solve's raw scores at 1 or 0,
+            # the 0-1 blend in between -- the same ranking either way.
+            want = (rated if w >= 1 else full if w <= 0 else blend(w, rated, full))[0]
             assert reader_scores(conf, s)[0] == pytest.approx(want, abs=1e-4), n
 
 

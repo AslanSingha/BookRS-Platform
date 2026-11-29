@@ -192,19 +192,22 @@ FULL_SOLVE_FROM = 5
 #: How much of a reader's list comes from the rated-only solve, the rest
 #: from the full solve, by usable ratings: ``(from, weight)``.
 #:
-#: Chosen by bookrs/evaluation/coldstart.py on 10,000 readers withheld
-#: from training (the tuning half; P@10 from 1, 0.75, 0.5, 0.25, 0), and
-#: scored on another 10,000: 1.0 at one rating, 0.5 at 3, 5 and 10, 0.25
-#: at 20. Against the rated-only solve below five ratings and the full
-#: solve from five, liked P@10 rises 14% at 3 ratings, 16% at 5, 4% at 10,
-#: 1% at 20.
+#: Chosen by bookrs/evaluation/coldstart.py on the full catalogue (142,446
+#: books with ratings, the library the platform serves): on 10,000 readers
+#: withheld from training (the tuning half; P@10 from 1, 0.75, 0.5, 0.25,
+#: 0) the weights were 1.0 at one rating, 0.5 at 3, 0.25 at 5 and 10, 0 at
+#: 20. Scored on another 10,000, NDCG@10 on liked books against the
+#: rated-only solve below five ratings and the full solve from five: equal
+#: at 1, +19% at 3, +4% at 5, +2% at 10, equal at 20 -- the gain is at three
+#: to five ratings, where neither solve alone is right.
 #:
-#: One deliberate exception: at one rating 0.75, not 1.0. It costs about
-#: 0.002 P@10 (two standard errors) and lifts genre match from 1.85x a
-#: random list to 2.22x: a first rating should visibly move the list
-#: toward what the reader chose. Above 20 ratings nothing was measured;
-#: 0.25 carries on.
-RATED_ONLY_WEIGHT = ((1, 0.75), (3, 0.5), (20, 0.25))
+#: The 2,000-book slice chose more weight on the rated-only solve (1.0,
+#: 0.5, 0.5, 0.5, 0.25; steps 29-30 served those, with 0.75 at one
+#: rating for genre match). On the full catalogue those weights cost 7% at
+#: one rating and 12% at ten, so the full catalogue's are served: the
+#: larger the catalogue, the sooner the whole-catalogue solve is the
+#: better one.
+RATED_ONLY_WEIGHT = ((1, 1.0), (3, 0.5), (5, 0.25), (20, 0.0))
 
 
 def rated_only_weight(n: int) -> float:

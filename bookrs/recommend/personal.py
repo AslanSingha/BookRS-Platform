@@ -18,18 +18,18 @@ counts now, with no refit.
 ratings         answer
 ==============  =====================================================
 none            the works most readers chose
-one or two      0.75 x a solve over the rated works only (close to
-                the popular list) + 0.25 x the full solve against the
+one or two      a solve over the rated works only (close to the
+                popular list, but already in the reader's genre)
+three or four   0.5 x rated-only + 0.5 x the full solve against the
                 whole catalogue (close to the reader's genre)
-three to 19     0.5 x each
-twenty or more  0.25 x rated-only + 0.75 x full
+five to 19      0.25 x rated-only + 0.75 x full
+twenty or more  the full solve alone
 ==============  =====================================================
 
-The weights are ``folding.RATED_ONLY_WEIGHT``, chosen on readers the
-model was not trained on and confirmed on others; each solve's scores
-are rescaled to 0-1 before they are mixed. The mix beat either solve
-alone from three ratings to twenty. At one rating the weight is set on
-purpose to follow the reader's genre more, for about the same accuracy.
+The weights are ``folding.RATED_ONLY_WEIGHT``, chosen on the full
+catalogue's readers the model was not trained on and confirmed on others;
+each solve's scores are rescaled to 0-1 before they are mixed. The mix
+beats either solve alone at three to five ratings.
 
 Content similarity is not blended in. Measured, the best weight for it
 was 0 to 0.1 at every stage and the gain at 0.1 was under a thousandth
@@ -91,9 +91,10 @@ def work_key(title: str, authors) -> str:
 
 METHODS = {
     "none": "most-rated works (no ratings yet)",
-    "few": "placed from the rated works, mixed with the whole catalogue (fewer than five ratings)",
-    "full": "placed against the whole catalogue, mixed with the rated works "
-            "(five or more ratings)",
+    "few": "placed from the rated works, mixed with the whole catalogue from three "
+           "(fewer than five ratings)",
+    "full": "placed against the whole catalogue, mixed with the rated works below "
+            "twenty (five or more ratings)",
 }
 
 
