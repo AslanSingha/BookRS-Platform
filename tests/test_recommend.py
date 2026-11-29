@@ -152,3 +152,35 @@ class TestFactorChoice:
             return sparse.csr_matrix((data, indices, indptr), shape=(rows, cols))
 
         assert choose_factors(dense(2000, 2000, 800)) >= choose_factors(dense(2000, 2000, 40))
+
+
+class TestRefitIsRepeatable:
+    """ALS starts from random factors. The refit is seeded, so the same
+    ratings give the same factors (and readers the same lists) each time;
+    unseeded, one run in about forty put a book from another group in a
+    reader's top two."""
+
+    def test_the_same_ratings_give_the_same_factors(self):
+        pytest.importorskip("implicit")
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        from bookrs.recommend.als import fit_factors
+
+        rng = np.random.default_rng(1)
+        matrix = csr_matrix(rng.integers(0, 2, size=(60, 20)).astype(np.float32))
+        params = ALSParams(factors=6, iterations=8)
+        assert np.array_equal(fit_factors(matrix, params), fit_factors(matrix, params))
+
+    def test_the_seed_can_be_changed(self):
+        pytest.importorskip("implicit")
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        from bookrs.recommend.als import fit_factors
+
+        rng = np.random.default_rng(1)
+        matrix = csr_matrix(rng.integers(0, 2, size=(60, 20)).astype(np.float32))
+        a = fit_factors(matrix, ALSParams(factors=6, iterations=8, seed=1))
+        b = fit_factors(matrix, ALSParams(factors=6, iterations=8, seed=2))
+        assert not np.allclose(a, b)

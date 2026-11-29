@@ -75,6 +75,11 @@ class ALSParams:
     # A patron with a single loan cannot express a preference pattern.
     min_works_per_patron: int = 2
 
+    # ALS starts from random factors. Fixed, so the same ratings give the
+    # same factors at every refit (and the same lists to readers), and a
+    # result can be reproduced; 42 is the seed the evaluation uses.
+    seed: int = 42
+
     def __post_init__(self) -> None:
         if self.factors is not None and self.factors < 1:
             raise ValueError("factors must be positive")
@@ -244,6 +249,7 @@ def fit_factors(matrix: csr_matrix, params: ALSParams) -> np.ndarray:
         iterations=params.iterations,
         use_gpu=False,
         calculate_training_loss=False,
+        random_state=params.seed,
     )
     model.fit(matrix, show_progress=False)
     return np.asarray(model.item_factors, dtype=np.float32)
