@@ -67,6 +67,8 @@ class _Koha:
         page_since = _norm(koha_db._WORKS_PAGE.format(since="AND b.timestamp > %s"))
         if q == _norm(koha_db._KOHA_NOW):
             return [(self.now,)]
+        if q == _norm(koha_db._ALL_RECORDS):
+            return [(b,) for b in self.biblio]
         if q == _norm(koha_db._WORKS_PAGE.format(since="")):
             last, limit = params
             return [self._work(b) for b in self.visible() if b > last][:limit]
@@ -356,7 +358,7 @@ class TestTheCommand:
         for b in (1, 2):
             k.add(b, f"T{b}")
         self._run(monkeypatch, k, "--changes", "--full-every", "1d")
-        del k.biblio[2]
+        k.biblio[2]["hidden"] = True                 # still in Koha, hidden from the OPAC
         k.now = K0 + 10 * MIN
         self._run(monkeypatch, k, "--changes", "--full-every", "1d")
         assert [r[2] for r in _works(conn, self.sid)] == [False, False]   # changes only
@@ -364,6 +366,37 @@ class TestTheCommand:
         conn.commit()
         self._run(monkeypatch, k, "--changes", "--full-every", "1d")
         assert [r[2] for r in _works(conn, self.sid)] == [False, True]
+
+    def test_a_read_of_changes_withdraws_a_deleted_record(self, conn, monkeypatch, caplog):
+        import logging
+        self.sid = _source(conn)
+        k = _Koha()
+        for b in (1, 2, 3):
+            k.add(b, f"T{b}")
+        self._run(monkeypatch, k, "--changes", "--full-every", "1d")
+        del k.biblio[2]                              # deleted in Koha
+        k.items = [i for i in k.items if i["bib"] != 2]
+        k.now = K0 + 10 * MIN
+        with caplog.at_level(logging.INFO, logger="bookrs.ingestion.koha_db"):
+            assert self._run(monkeypatch, k, "--changes", "--full-every", "1d") == 0
+        assert [r[2] for r in _works(conn, self.sid)] == [False, True, False]
+        assert "1 no longer in the catalogue" in caplog.text
+
+    def test_too_many_missing_at_once_is_left_to_the_full_read(self, conn, monkeypatch):
+        self.sid = _source(conn)
+        k = _Koha()
+        for b in range(1, 106):
+            k.add(b, f"T{b}")
+        self._run(monkeypatch, k, "--changes", "--full-every", "1d")
+        for b in range(1, 103):                      # 102 gone in ten minutes
+            del k.biblio[b]
+        k.now = K0 + 10 * MIN
+        self._run(monkeypatch, k, "--changes", "--full-every", "1d")
+        assert not any(r[2] for r in _works(conn, self.sid))
+        monkeypatch.setattr(koha_db, "WITHDRAW_AT_MOST", 200)
+        k.now = K0 + 20 * MIN
+        self._run(monkeypatch, k, "--changes", "--full-every", "1d")
+        assert sum(r[2] for r in _works(conn, self.sid)) == 102
 
     def test_without_changes_every_read_is_full(self, conn, monkeypatch):
         self.sid = _source(conn)

@@ -144,6 +144,17 @@ _CHANGED = (
 )
 _KOHA_NOW = "SELECT NOW()"
 
+# Every record Koha holds, by number only: what a read of changes compares
+# with the platform's copy to see records deleted since. biblio's primary
+# key, so Koha answers from its index; nothing is created in Koha.
+_ALL_RECORDS = "SELECT biblionumber FROM biblio"
+
+# A read of changes marks at most this many records withdrawn (or 1% of
+# the catalogue, if more); above it, something is more likely wrong with
+# the answer than that the library withdrew that much in ten minutes, and
+# the daily full read decides instead.
+WITHDRAW_AT_MOST = 100
+
 BATCH = 5_000
 
 
@@ -250,8 +261,8 @@ def changed_records(conn, since) -> list[int]:
 
 def read_records(conn, ids: list[int], batch: int = BATCH):
     """Those records, a page at a time. A record no longer in Koha, or
-    hidden from its OPAC, is simply not returned: the daily full read is
-    what notices it is gone."""
+    hidden from its OPAC, is simply not returned: withdraw_deleted notices
+    a deleted one, the daily full read a hidden one."""
     for at in range(0, len(ids), batch):
         chunk = [int(i) for i in ids[at:at + batch]]
         marks = ", ".join(["%s"] * len(chunk))
@@ -264,6 +275,33 @@ def read_records(conn, ids: list[int], batch: int = BATCH):
 def read_works(conn, since=None) -> list[DbWork]:
     """The whole catalogue (or what changed after ``since``) as one list."""
     return [w for page in read_pages(conn, since) for w in page]
+
+
+def withdraw_deleted(conn, koha, source_id: int, stats: dict) -> None:
+    """Mark withdrawn the records Koha no longer has, from a read of
+    changes, so a book deleted in Koha stops being recommended within one
+    read rather than at the next full read (a day). Compares numbers only:
+    Koha's records (by its primary key) with the platform's books not yet
+    withdrawn. A record hidden from the OPAC but still in Koha is left to
+    the full read, as before. Above WITHDRAW_AT_MOST (or 1%), nothing is
+    marked and the full read decides."""
+    in_koha = {str(r[0]) for r in _fetch(koha, _ALL_RECORDS)}
+    if not in_koha:
+        log.warning("Koha listed no records; nothing marked withdrawn")
+        return
+    live = conn.execute(
+        "SELECT id, source_record_id FROM works WHERE source_id = %s AND deleted_at IS NULL",
+        (source_id,)).fetchall()
+    gone = [i for i, rec in live if rec not in in_koha]
+    if not gone:
+        return
+    if len(gone) > max(WITHDRAW_AT_MOST, len(live) // 100):
+        log.warning("%d records missing from Koha: more than a read of changes marks; "
+                    "left to the next full read", len(gone))
+        return
+    conn.execute("UPDATE works SET deleted_at = now() WHERE id = ANY(%s)", (gone,))
+    conn.commit()
+    stats["removed"] = len(gone)
 
 
 def koha_clock(conn):
@@ -626,6 +664,8 @@ def main() -> int:
                 if read % (BATCH * 20) == 0:
                     log.info("  %d records so far", read)
 
+            if mode == "changes":
+                withdraw_deleted(conn, koha, a.source_id, stats)
             if mode == "since":
                 finish(conn, a.source_id, stats)
             else:

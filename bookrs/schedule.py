@@ -11,7 +11,8 @@ Three jobs keep the platform in step with the library:
   (``bookrs.ingestion.koha_db --changes``), then the ratings and review
   flags changed since (``bookrs.ingestion.direct --changes``); each reads
   everything once ``BOOKRS_FULL_READ_EVERY`` has passed (default ``1d``),
-  which is the only read that sees what was removed. Read-only, as every
+  which is the only read that sees a record hidden from the OPAC or a
+  rating removed (a deleted record is seen at every read). Read-only, as every
   read of the library is.
 * ``embed`` -- vectors for books that are new or changed
   (``bookrs.embedding.cli``); nothing to do when nothing changed.
