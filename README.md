@@ -156,6 +156,12 @@ against two strong simple baselines, item-KNN and EASE^R
 training ratings. They need a books-by-books matrix, so they run on the
 slice, not on the full catalogue.
 
+`bookrs.evaluation.newbooks` measures the one case ALS cannot handle: a
+book nobody has rated yet (on the full catalogue, 741,000 of 883,545).
+A seeded tenth of the books become new, every rating on them hidden, and
+each reader's list of new books is ranked by SBERT (their profile) or at
+random (what ALS can do without ratings), scored with the same measures.
+
 It runs on the thesis's slice or on everything the library holds:
 
 ```bash
@@ -165,6 +171,9 @@ docker compose run --rm -T -v "$PWD/data/ucsd:/data" recommend python -m bookrs.
 # everything the library holds (a sample of 20,000 readers, seeded)
 docker compose run --rm -T -v "$PWD/data/ucsd:/data" recommend python -m bookrs.evaluation.revised \
   --source-id 54 --json /data/revised-full.json
+# new books: can a book nobody has rated be recommended?
+docker compose run --rm -T -v "$PWD/data/ucsd:/data:ro" recommend python -m bookrs.evaluation.newbooks \
+  --source-id 54 --slice /data/koha_biblios.tsv
 # the thesis's own protocol and numbers, reproduced
 docker compose run --rm -T -v "$PWD/data/ucsd:/data:ro" recommend python -m bookrs.evaluation.thesis \
   --source-id 54 --slice /data/koha_biblios.tsv \
