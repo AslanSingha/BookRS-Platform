@@ -244,6 +244,42 @@ class TestOneRecordPerWork:
         assert [(w.id, w.score) for w in got] == [(3, 0.815), (2, 0.80)]
         assert english.score == 0.773            # the record itself untouched
 
+    def test_a_record_is_compared_with_every_edition_already_taken(self):
+        # "- Encuadernado" is the Spanish #4 less its number: the same work
+        # as #4 though #4 was first taken in Turkish.
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _one_per_work
+        page = [W(id=1, title="Harry Potter ve Ateş Kadehi (Harry Potter, #4)",
+                  authors=["J.K. Rowling"]),
+                W(id=2, title="Harry Potter y el Caliz de Fuego (Harry Potter, #4)",
+                  authors=["J.K. Rowling"]),
+                W(id=3, title="Harry Potter y El Caliz de Fuego - Encuadernado",
+                  authors=["J.K. Rowling"])]
+        assert [w.id for w in _one_per_work(page, lambda a, b: 0.9)] == [1]
+
+    def test_the_most_rated_edition_is_found_beyond_the_list(self, library):
+        from bookrs.api.main import _best_editions, _summaries
+        sid, _ = library
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            def work(title, n):
+                wid = conn.execute(
+                    "INSERT INTO works (source_id, source_record_id, title, authors, "
+                    "content_hash, items_hash) VALUES (%s, %s, %s, '{J.K. Rowling}', 'c', 'i') "
+                    "RETURNING id", (sid, f"hp{n}", title)).fetchone()[0]
+                conn.execute("INSERT INTO work_factors (work_id, vector, raw_vector, dimensions, "
+                             "factoriser_version, n_patrons) VALUES (%s, '{1,0}', '{1,0}', 2, 2, %s)",
+                             (wid, n))
+                return wid
+            danish = work("Harry Potter og Hemmelighedernes Kammer (Harry Potter, #2)", 0)
+            english = work("Harry Potter and the Chamber of Secrets (Harry Potter, #2)", 169469)
+            work("Harry Potter and the Goblet of Fire (Harry Potter, #4)", 164380)
+            [found] = _summaries(conn, [danish], {danish: 0.818})
+            [shown] = _best_editions(conn, [found], lambda a, b: None)
+            assert (shown.id, shown.score) == (english, 0.818)
+            # Not an edition of a book the reader rated.
+            [rated] = _summaries(conn, [english])
+            assert _best_editions(conn, [found], lambda a, b: None, seen=[rated])[0].id == danish
+
     def test_no_edition_of_a_book_already_seen(self):
         from types import SimpleNamespace as W
         from bookrs.api.main import _one_per_work

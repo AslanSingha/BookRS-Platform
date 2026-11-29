@@ -362,7 +362,8 @@ def popular_works(
                 status_code=503,
                 detail="No recommendation model for this library yet.")
         books, _ = _ranked_books(conn, space, [], min(offset + limit, LIST_MAX))
-    page, more = _page(books, offset, limit)
+        page, more = _page(books, offset, limit)
+        page = _best_editions(conn, page)
     return {"offset": offset, "has_more": more,
             # How many readers chose each book is the order, not a score
             # a page should show.
@@ -580,8 +581,10 @@ def search_semantic(
                                      exclude_title_only, min_score)
         # Over-fetched by four: editions of one work score near-identically
         # and would otherwise fill the list with copies of the same book.
-        ordered = _one_per_work(_collapse_editions(found), _catalogue_cosine(conn),
+        cosine = _catalogue_cosine(conn)
+        ordered = _one_per_work(_collapse_editions(found), cosine,
                                 counts=_edition_counts(conn, found))[:limit]
+        ordered = _best_editions(conn, ordered, cosine)
     return {"query": q, "count": len(ordered),
             "results": [_summary(w) for w in ordered]}
 
@@ -822,46 +825,54 @@ def _catalogue_cosine(conn=None):
 def _one_per_work(works, cosine=None, seen=(), counts=None):
     """``works`` best first, less every later record of a work already
     listed (``_same_work``: subtitle editions, translations, the same
-    series number). Only records by one author are compared, so this is
-    cheap on a long list. No cap per author: a search for an author's
-    books, or a reader who loves one author, should list them all.
+    series number). A record is compared with every record already taken
+    as that book, not only the first: "Harry Potter y El Caliz de Fuego -
+    Encuadernado" is the Spanish "(Harry Potter, #4)" less its number,
+    whichever edition of #4 came first. Only records by one author are
+    compared, so this is cheap on a long list. No cap per author: a search
+    for an author's books, or a reader who loves one author, should list
+    them all.
 
     ``seen``: records whose works are left out altogether (the books a
     reader rated, so no other edition of them is recommended).
     ``counts``: work id -> readers who rated it. Each book then shows,
-    in its place and with its score, the edition most rated here: the
-    English "Philosopher's Stone" (5,603 ratings) rather than the Irish
-    edition that happened to match a query best."""
+    in its place and with its score, its edition most rated here among
+    those found (``_best_editions`` looks further, for a page)."""
     cosine = cosine or _catalogue_cosine()
-    slots, by_author = [], {}               # slot: [shown, its group]
+    groups, by_author = [], {}              # group: {"members": [...], "shown": bool}
     for w in seen:
-        by_author.setdefault(_first_author(w), []).append([w, None])
+        by_author.setdefault(_first_author(w), []).append({"members": [w], "shown": False})
     for w in works:
         author = _first_author(w)
         mine = by_author.get(author, ()) if author else ()
-        alike = [(cosine(slot[0], w), slot) for slot in mine]
-        match = next((slot for c, slot in alike
-                      if _how_same(slot[0], w, c) == "rule"), None)
+        near = {}
+        for g in mine:
+            for m in g["members"]:
+                near[id(m)] = cosine(m, w)
+        match = next((g for g in mine if any(
+            _how_same(m, w, near[id(m)]) == "rule" for m in g["members"])), None)
         if match is None:
-            texts = [(c, slot) for c, slot in alike if _how_same(slot[0], w, c) == "text"]
+            texts = [(max(near[id(m)] for m in g["members"]
+                          if _how_same(m, w, near[id(m)]) == "text"), g)
+                     for g in mine if any(_how_same(m, w, near[id(m)]) == "text"
+                                          for m in g["members"])]
             if texts:
-                best, slot = max(texts, key=lambda t: t[0])
-                rival = max((c or 0.0 for c, s in alike if s is not slot), default=None)
+                best, g = max(texts, key=lambda t: t[0])
+                rival = max((near[id(m)] or 0.0 for h in mine if h is not g
+                             for m in h["members"]), default=None)
                 if rival is None or best - rival >= SAME_WORK_MARGIN:
-                    match = slot
+                    match = g
         if match is not None:
-            if match[1] is not None:
-                match[1].append(w)
+            match["members"].append(w)
             continue
-        slot = [w, [w]]
-        by_author.setdefault(author, []).append(slot)
-        slots.append(slot)
-    if not counts:
-        return [slot[0] for slot in slots]
+        g = {"members": [w], "shown": True}
+        by_author.setdefault(author, []).append(g)
+        groups.append(g)
     out = []
-    for first, group in slots:
-        best = max(group, key=lambda w: counts.get(w.id, 0))   # ties: the first
-        if best is not first and counts.get(best.id, 0) > counts.get(first.id, 0):
+    for g in groups:
+        first = g["members"][0]
+        best = max(g["members"], key=lambda w: (counts or {}).get(w.id, 0))
+        if best is not first and (counts or {}).get(best.id, 0) > (counts or {}).get(first.id, 0):
             best = copy.copy(best)
             best.score = first.score
         else:
@@ -878,6 +889,60 @@ def _edition_counts(conn, works) -> dict:
     return dict(conn.execute(
         "SELECT work_id, n_patrons FROM work_factors WHERE work_id = ANY(%s)",
         (ids,)).fetchall())
+
+
+# Editions looked at per author when choosing the one a page shows: the
+# most rated first, so the best is near the top whatever the author's
+# output.
+EDITIONS_PER_AUTHOR = 500
+
+
+def _best_editions(conn, books, cosine=None, seen=()):
+    """Each book as its edition most rated in this library, looked for
+    among all its author's records, by rule: the same whole title or the
+    same series number (``_how_same``), never by text alone. A list's own
+    candidates may not hold it: "Harry Potter boy wizard Hogwarts" found
+    the Danish Chamber of Secrets but not the English (169,469 ratings).
+    Each keeps its place and score. Not an edition of a book in ``seen``
+    (a reader's rated books). For one page of a list: one query per
+    author on it."""
+    from types import SimpleNamespace
+    if not books:
+        return books
+    cosine = cosine or _catalogue_cosine(conn)
+    own = _edition_counts(conn, books)
+    by_author, out = {}, []
+    for b in books:
+        if not b.authors:
+            out.append(b)
+            continue
+        key = (b.authors[0], b.source_id)
+        if key not in by_author:
+            by_author[key] = [SimpleNamespace(id=r[0], title=r[1], authors=r[2], n=r[3])
+                              for r in conn.execute(
+                "SELECT w.id, w.title, w.authors, f.n_patrons FROM works w "
+                "JOIN work_factors f ON f.work_id = w.id "
+                "WHERE w.authors @> ARRAY[%s] AND w.source_id = %s AND w.deleted_at IS NULL "
+                "ORDER BY f.n_patrons DESC, w.id LIMIT %s",
+                (b.authors[0], b.source_id, EDITIONS_PER_AUTHOR)).fetchall()]
+        swap = None
+        for e in by_author[key]:
+            if e.n <= own.get(b.id, 0):
+                break
+            if e.id != b.id and _how_same(b, e, cosine(b, e)) == "rule" and not any(
+                    _how_same(r, e, cosine(r, e)) == "rule" for r in seen):
+                swap = e.id
+                break
+        if swap is None:
+            out.append(b)
+            continue
+        found = _summaries(conn, [swap])
+        if not found:
+            out.append(b)
+            continue
+        found[0].score = b.score
+        out.append(found[0])
+    return out
 
 
 def _summaries(conn, ids, scores=None) -> list:
@@ -1030,8 +1095,9 @@ def patron_recommendations(
                 detail="No recommendation model for this library yet.")
         ratings = load_ratings(conn, source_id, x_bookrs_patron)
         books, method = _ranked_books(conn, space, ratings, min(offset + limit, LIST_MAX))
+        page, more = _page(books, offset, limit)
+        page = _best_editions(conn, page, seen=_summaries(conn, [int(r[0]) for r in ratings]))
 
-    page, more = _page(books, offset, limit)
     results = []
     for work in page:
         summary = _summary(work)
@@ -1224,6 +1290,8 @@ def patron_search(
         found = [found[j] for j in order]
 
     ordered = _one_per_work(_collapse_editions(found), cosine, counts=counts)[:limit]
+    with pool.connection() as conn:
+        ordered = _best_editions(conn, ordered, cosine)
     return {
         "query": q,
         "method": method,
