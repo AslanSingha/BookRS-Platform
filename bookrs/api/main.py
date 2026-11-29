@@ -679,23 +679,37 @@ def search_semantic(
     min_score: float = Query(
         0.0, ge=-1.0, le=1.0,
         description="Drop results below this cosine similarity."),
+    sort: str = Query("meaning", pattern="^(meaning|popular)$",
+                      description="meaning: closest first. popular: the close matches "
+                                  "(the PERSONAL_SEARCH_POOL closest, at least 0.55), "
+                                  "most read first."),
 ) -> dict:
     """Works whose content matches the meaning of a free-text query.
 
     Distinct from /search/exact: that one answers "this ISBN, this
     title"; this one answers "books about this". Scores are cosine
     similarity between the query vector and each work's stored vector.
+    ``sort`` in the answer is the order given: "popular" falls back to
+    "meaning" when nothing is close enough to order by readers.
     """
     with pool.connection() as conn:
+        cosine = _catalogue_cosine(conn)
+        if sort == "popular":
+            found = _semantic_candidates(conn, q, PERSONAL_SEARCH_POOL, source_id,
+                                         exclude_title_only, min_score)
+            ranked = _most_read(conn, found, cosine)
+            if ranked is not None:
+                ranked = ranked[:limit]
+                return {"query": q, "sort": "popular", "count": len(ranked),
+                        "results": [_summary(w) | {"readers": w.readers} for w in ranked]}
         found = _semantic_candidates(conn, q, limit * 4, source_id,
                                      exclude_title_only, min_score)
         # Over-fetched by four: editions of one work score near-identically
         # and would otherwise fill the list with copies of the same book.
-        cosine = _catalogue_cosine(conn)
         ordered = _one_per_work(_collapse_editions(found), cosine,
                                 counts=_edition_counts(conn, found))[:limit]
         ordered = _best_editions(conn, ordered, cosine)
-    return {"query": q, "count": len(ordered),
+    return {"query": q, "sort": "meaning", "count": len(ordered),
             "results": [_summary(w) for w in ordered]}
 
 
@@ -1053,6 +1067,31 @@ def _best_editions(conn, books, cosine=None, seen=()):
         found[0].score = b.score
         out.append(found[0])
     return out
+
+
+def _most_read(conn, found, cosine, seen=()) -> list | None:
+    """``found`` (closest in meaning first, each with its score) as "most
+    read first": the close matches only, at least
+    PERSONAL_SEARCH_MIN_MATCH in meaning, one record per book and each
+    its most-rated edition, ordered by how many readers here rated that
+    edition (``readers``), ties by meaning. None when nothing is close
+    enough: then there is no set of matches to order by readers, and the
+    caller keeps the meaning order.
+
+    A choice the patron makes on the page: "the famous Chinese war
+    strategy" finds The Art of War 49th by meaning (0.74, the 24th is
+    0.76), because a text model cannot know which book is famous; among
+    the close matches, readers can."""
+    close = [w for w in found if w.score is not None and w.score >= PERSONAL_SEARCH_MIN_MATCH]
+    if not close:
+        return None
+    books = _one_per_work(_collapse_editions(close), cosine, seen=seen,
+                          counts=_edition_counts(conn, close))
+    books = _best_editions(conn, books, cosine, seen=seen)
+    readers = _edition_counts(conn, books)
+    for w in books:
+        w.readers = int(readers.get(w.id, 0))
+    return sorted(books, key=lambda w: (-w.readers, -w.score))
 
 
 def _summaries(conn, ids, scores=None) -> list:
@@ -1532,6 +1571,8 @@ def patron_search(
     limit: int = Query(20, ge=1, le=50),
     exclude_rated: bool = Query(
         False, description="Leave out the books the patron rated, in any edition."),
+    sort: str = Query("meaning", pattern="^(meaning|popular)$",
+                      description="As /search/semantic; popular leaves taste out."),
     x_bookrs_token: str | None = Header(None),
     x_bookrs_patron: str | None = Header(None),
 ) -> dict:
@@ -1581,7 +1622,7 @@ def patron_search(
 
     reordered = False
     close = bool(found) and max(w.score for w in found) >= PERSONAL_SEARCH_MIN_MATCH
-    if scores is not None and close:
+    if scores is not None and close and sort != "popular":
         reordered = True
         meaning = np.array([w.score for w in found], dtype=np.float32)
         taste = np.full(len(found), np.nan, dtype=np.float32)
@@ -1608,11 +1649,19 @@ def patron_search(
             seen = _summaries(conn, [int(w) for w, _, _ in ratings])
         own = {w.id for w in seen}
         found = [w for w in found if w.id not in own]
-    ordered = _one_per_work(_collapse_editions(found), cosine, seen=seen, counts=counts)[:limit]
-    with pool.connection() as conn:
-        ordered = _best_editions(conn, ordered, cosine, seen=seen)
+    ranked = None
+    if sort == "popular":
+        with pool.connection() as conn:
+            ranked = _most_read(conn, found, cosine, seen)
+    if ranked is not None:
+        ordered = ranked[:limit]
+    else:
+        ordered = _one_per_work(_collapse_editions(found), cosine, seen=seen, counts=counts)[:limit]
+        with pool.connection() as conn:
+            ordered = _best_editions(conn, ordered, cosine, seen=seen)
     return {
         "query": q,
+        "sort": "popular" if ranked is not None else "meaning",
         "method": method,
         "ratings_used": len(ratings),
         # Whether the patron's taste changed the order. False for a
@@ -1620,5 +1669,6 @@ def patron_search(
         # match; the results are then in plain meaning order.
         "reordered": reordered,
         "count": len(ordered),
-        "results": [_summary(w) for w in ordered],
+        "results": [_summary(w) | ({"readers": w.readers} if ranked is not None else {})
+                    for w in ordered],
     }

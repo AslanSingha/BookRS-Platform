@@ -782,3 +782,55 @@ class TestBecauseYouSearched:
             out = run(page=MAIN_COLUMN, patron_route=ROUTE, patron_searched_route=SEARCHED,
                       routes={ROUTE: personal(), SEARCHED: answer, **POPULAR})
             assert not find(out["body"], cls="bookrs-searched")
+
+
+class TestMostReadFirst:
+    POPULAR_SEARCH = {f"{API}/search/semantic": {"status": 200, "body": {"sort": "popular", "results": [
+        {"title": "Art of War", "authors": ["Sun Tzu"], "biblionumber": "1", "score": 0.74, "readers": 812},
+        {"title": "Wiles of War", "authors": ["X"], "biblionumber": "2", "score": 0.84, "readers": 3},
+        {"title": "New Book", "authors": ["Y"], "biblionumber": "3", "score": 0.80, "readers": 0}]}}}
+
+    def test_the_order_is_a_choice_on_the_form_closest_by_default(self):
+        out = run(path="/x", search="?page_id=8&bq=wizards", page=SEMANTIC, routes=SEARCH)
+        select = find(out["body"], cls="bookrs-sort")[0]
+        assert select["attrs"]["name"] == "bsort"
+        options = [(o["attrs"]["value"], text(o), o["attrs"].get("selected")) for o in select["children"]]
+        assert options == [("meaning", "Closest in meaning", "selected"),
+                           ("popular", "Most read first", None)]
+        assert "sort=" not in out["requests"][0]["url"]
+
+    def test_most_read_first_is_asked_said_and_shown(self):
+        out = run(path="/x", search="?page_id=8&bq=chinese+war+strategy&bsort=popular",
+                  page=SEMANTIC, routes=self.POPULAR_SEARCH)
+        assert out["requests"][0]["url"].endswith("&source_id=54&sort=popular")
+        holder = find(out["body"], id="bookrs-semantic-search")[0]
+        assert titles(holder) == ["Art of War", "Wiles of War", "New Book"]
+        notes = [text(n) for n in find(holder, cls="bookrs-note")]
+        assert notes == ["The 3 close matches in this catalogue to “chinese war strategy”, "
+                         "most read first.",
+                         "Books close in meaning to your words, ordered by how many readers here rated them."]
+        assert [text(s) for s in find(holder, cls="bookrs-signal")] == [
+            "Rated by 812 readers here", "Rated by 3 readers here", "Not rated here yet"]
+        selected = [o["attrs"]["value"] for o in find(holder, cls="bookrs-sort")[0]["children"]
+                    if o["attrs"].get("selected")]
+        assert selected == ["popular"]
+        hidden = [c["attrs"]["name"] for c in find(holder, tag="input") if c["attrs"].get("type") == "hidden"]
+        assert hidden == ["page_id"]                     # bsort is the select, not repeated
+
+    def test_a_patrons_most_read_first_goes_through_koha(self):
+        mine = {"status": 200, "body": {"method": "full", "ratings_used": 5, "reordered": False,
+                                        "sort": "popular", "results": [
+            {"title": "Art of War", "authors": [], "biblionumber": "1", "score": 0.74, "readers": 812}]}}
+        out = run(path="/x", search="?bq=chinese+war&bsort=popular", page=SEMANTIC,
+                  patron_search_route=SEARCH_ROUTE, routes={SEARCH_ROUTE: mine})
+        assert out["requests"][0]["url"] == SEARCH_ROUTE + "?q=chinese%20war&limit=24&sort=popular"
+        notes = [text(n) for n in find(out["body"], cls="bookrs-note")]
+        assert not any("your 5 ratings" in n for n in notes)
+
+    def test_when_nothing_is_close_it_says_the_order_is_meaning(self):
+        out = run(path="/x", search="?bq=zzzz&bsort=popular", page=SEMANTIC,
+                  routes={f"{API}/search/semantic": {"status": 200, "body": {
+                      "sort": "meaning", "results": books("Far A", score=0.5)}}})
+        notes = [text(n) for n in find(out["body"], cls="bookrs-note")]
+        assert notes[-1] == ("Nothing is close enough in meaning to order by readers, "
+                             "so these are in meaning order.")

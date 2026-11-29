@@ -193,6 +193,15 @@ def test_search_passes_the_words_and_the_patron_through(results):
     assert r["cache_control"] == "no-store, private"
 
 
+def test_most_read_first_is_passed_through_and_nothing_else(results):
+    """The platform accepted sort=popular (nothing here is close, so it
+    answered in meaning order); "newest" never reached it, which would
+    have refused it (422, shown as 502)."""
+    assert results[0]["search_popular"]["status"] == 200
+    assert results[0]["search_popular"]["body"]["sort"] == "meaning"
+    assert results[0]["search_odd_sort"]["status"] == 200
+
+
 def test_search_without_words_is_refused_before_the_platform_is_asked(results):
     assert results[0]["search_no_words"]["status"] == 400
 

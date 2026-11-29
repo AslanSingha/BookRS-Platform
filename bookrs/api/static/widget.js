@@ -162,6 +162,12 @@
       item.appendChild(element("span", "bookrs-signal",
         "Liked by " + work.liked_by + " readers like you"));
     }
+    /* On a search ordered "most read first": what the order stands on. */
+    if (typeof work.readers === "number") {
+      item.appendChild(element("span", "bookrs-signal",
+        work.readers === 0 ? "Not rated here yet"
+          : "Rated by " + work.readers + (work.readers === 1 ? " reader" : " readers") + " here"));
+    }
 
     /* Availability comes from the last catalogue sync, not a live
      * check, so it is described as "on the shelf" rather than promised
@@ -249,6 +255,7 @@
       ".bookrs-more{display:inline-block;margin-top:.6em;font-size:.9em}",
       ".bookrs-search{display:flex;gap:.5em;margin:0 0 1em;flex-wrap:wrap}",
       ".bookrs-search-input{flex:1 1 18em;padding:.45em .6em;font-size:1em}",
+      ".bookrs-sort{padding:.4em .5em;font-size:.95em}",
       ".bookrs-offer{margin:.5em 0;font-size:.95em}",
       ".bookrs-count{margin:.8em 0 .3em;font-size:.85em;color:#555}",
       ".bookrs-buttons{display:flex;gap:.5em;flex-wrap:wrap}",
@@ -859,6 +866,9 @@
     style();
     clear(host);
     var query = param("bq").replace(/^\s+|\s+$/g, "");
+    /* The order the patron chose: closest in meaning (the default), or
+     * the close matches most read first. In the address, like the words. */
+    var sort = param("bsort") === "popular" ? "popular" : "meaning";
 
     var form = element("form", "bookrs-search");
     form.setAttribute("method", "get");
@@ -867,7 +877,7 @@
       if (!pair) { return; }
       var parts = pair.split("=");
       var name = decodeURIComponent(parts[0]);
-      if (name === "bq") { return; }
+      if (name === "bq" || name === "bsort") { return; }
       var hidden = element("input");
       hidden.setAttribute("type", "hidden");
       hidden.setAttribute("name", name);
@@ -881,6 +891,20 @@
     input.setAttribute("placeholder", "Describe the book you are looking for");
     input.setAttribute("aria-label", "Search by meaning");
     form.appendChild(input);
+    var order = element("select", "bookrs-sort");
+    order.setAttribute("name", "bsort");
+    order.setAttribute("aria-label", "Order");
+    [["meaning", "Closest in meaning"], ["popular", "Most read first"]].forEach(function (o) {
+      var option = element("option", "", o[1]);
+      option.setAttribute("value", o[0]);
+      if (o[0] === sort) { option.setAttribute("selected", "selected"); }
+      order.appendChild(option);
+    });
+    /* A new order for the same words: search again at once. */
+    order.addEventListener("change", function () {
+      if (query.length >= 3 && form.submit) { form.submit(); }
+    });
+    form.appendChild(order);
     var button = element("button", "bookrs-search-button", "Search by meaning");
     button.setAttribute("type", "submit");
     form.appendChild(button);
@@ -897,12 +921,14 @@
     var path = "/search/semantic?q=" + encodeURIComponent(query)
              + "&limit=" + FOR_YOU_LIMIT + "&min_score=" + PAGE_MIN_SCORE;
     if (SOURCE_ID) { path += "&source_id=" + encodeURIComponent(SOURCE_ID); }
+    if (sort === "popular") { path += "&sort=popular"; }
 
     /* A logged-in patron's search goes to Koha, which orders the same
      * books by their ratings as well as by meaning. Anyone else, or any
      * failure, gets the plain search by meaning. */
     var asked = PATRON_SEARCH_ROUTE
-      ? fetch(PATRON_SEARCH_ROUTE + "?q=" + encodeURIComponent(query) + "&limit=" + FOR_YOU_LIMIT, {
+      ? fetch(PATRON_SEARCH_ROUTE + "?q=" + encodeURIComponent(query) + "&limit=" + FOR_YOU_LIMIT
+              + (sort === "popular" ? "&sort=popular" : ""), {
           credentials: "same-origin",
           headers: { "Accept": "application/json" }
         }).then(function (r) {
@@ -914,7 +940,7 @@
 
     asked.then(function (mineData) {
       return mineData || request(path).then(function (data) {
-        return { method: "public", results: data.results || [] };
+        return { method: "public", sort: data.sort, results: data.results || [] };
       });
     }).then(function (data) {
       /* The same floor for both: the personal route returns its whole
@@ -949,6 +975,17 @@
             + " in this catalogue closest in meaning to “" + query
             + "”, best match first.";
       if (!results.length) { return; }
+      if (data.sort === "popular") {
+        status.textContent = "The " + results.length + " close"
+          + (results.length === 1 ? " match" : " matches") + " in this catalogue to \u201C"
+          + query + "\u201D, most read first.";
+        host.appendChild(element("p", "bookrs-note",
+          "Books close in meaning to your words, ordered by how many readers here rated them."));
+        theirs = false;
+      } else if (sort === "popular") {
+        host.appendChild(element("p", "bookrs-note",
+          "Nothing is close enough in meaning to order by readers, so these are in meaning order."));
+      }
       if (theirs) {
         /* No longer "best match first": the patron's taste has moved
          * books up. Say what the order is made of instead. */

@@ -58,8 +58,11 @@ sub search {
     unless ( length($q) >= 2 && length($q) <= 300 ) {
         return $c->render( status => 400, openapi => { error => 'Say in a few words what you are looking for.' } );
     }
-    return _ask( $c, '/patrons/me/search', { q => $q, limit => _limit( $c, 20 ) },
-        'Log in to have results ordered for you.' );
+    my %form = ( q => $q, limit => _limit( $c, 20 ) );
+    # "Most read first", the patron's choice on the page; anything else
+    # is the default, closest in meaning.
+    $form{sort} = 'popular' if ( $c->param('sort') // '' ) eq 'popular';
+    return _ask( $c, '/patrons/me/search', \%form, 'Log in to have results ordered for you.' );
 }
 
 # Books like the ones this patron rated highly: rows anchored on their

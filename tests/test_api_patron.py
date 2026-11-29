@@ -391,6 +391,40 @@ class TestPersonalSearch:
         assert body["method"] == "none" and body["ratings_used"] == 0
         assert [w["id"] for w in body["results"]] == [ids[7], ids[8], ids[5], ids[6]]
 
+    def test_most_read_first_orders_the_close_matches_by_readers(self, client, searchable):
+        # By meaning: B1 .85, B2 .84, A6 .80, A7 .78; rated by 93, 92, 95, 94.
+        sid, ids = searchable
+        r = client.get("/search/semantic", params={"q": "anything", "source_id": sid,
+                                                   "limit": 10, "sort": "popular"}).json()
+        assert r["sort"] == "popular"
+        assert [w["id"] for w in r["results"]] == [ids[5], ids[6], ids[7], ids[8]]
+        assert [w["readers"] for w in r["results"]] == [95, 94, 93, 92]
+        plain = client.get("/search/semantic", params={"q": "anything", "source_id": sid,
+                                                       "limit": 4}).json()
+        assert plain["sort"] == "meaning" and "readers" not in plain["results"][0]
+
+    def test_with_nothing_close_most_read_falls_back_to_meaning(self, client, searchable,
+                                                                 monkeypatch):
+        from bookrs.api import main
+        sid, ids = searchable
+        monkeypatch.setattr(main, "PERSONAL_SEARCH_MIN_MATCH", 0.9)
+        r = client.get("/search/semantic", params={"q": "anything", "source_id": sid,
+                                                   "limit": 4, "sort": "popular"}).json()
+        assert r["sort"] == "meaning"
+        assert [w["id"] for w in r["results"]] == [ids[7], ids[8], ids[5], ids[6]]
+
+    def test_a_patrons_most_read_first_leaves_taste_out(self, client, searchable):
+        sid, ids = searchable
+        body = _search(client, sid, limit=10, sort="popular").json()
+        assert body["sort"] == "popular" and body["reordered"] is False
+        assert [w["id"] for w in body["results"]] == [ids[5], ids[6], ids[7], ids[8]]
+        assert body["results"][0]["readers"] == 95
+
+    def test_an_unknown_sort_is_refused(self, client, searchable):
+        sid, _ = searchable
+        assert client.get("/search/semantic", params={"q": "anything", "source_id": sid,
+                                                      "sort": "newest"}).status_code == 422
+
     def test_rated_books_can_be_left_out(self, client, searchable):
         # A5, which the patron rated, is the closest of all by meaning.
         sid, ids = searchable

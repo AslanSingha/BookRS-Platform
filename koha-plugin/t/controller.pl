@@ -82,6 +82,10 @@ scenario( 'wrong_secret', { %$good, patron_secret => 'other' },
 scenario( 'search_anonymous', $good, {}, '?q=wizards', '/search' );
 scenario( 'search_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
     '?q=a%20boy%20who%20is%20a%20wizard&limit=3', '/search' );
+scenario( 'search_popular', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?q=wizards&sort=popular', '/search' );
+scenario( 'search_odd_sort', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
+    '?q=wizards&sort=newest', '/search' );
 scenario( 'search_no_words', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} }, '?q=%20x%20', '/search' );
 scenario( 'because_anonymous', $good, {}, '', '/because' );
 scenario( 'because_patron', $good, { 'X-Test-Borrower' => $ENV{BOOKRS_TEST_BORROWER} },
