@@ -1023,18 +1023,23 @@
        * send the field is taken at its method, as before. */
       var theirs = (data.method === "full" || data.method === "few")
                 && data.reordered !== false;
+      /* A number only when the whole list is on the page: with more to
+       * come, "Showing N books" under the list keeps the count. */
+      function howMany(one, many) {
+        if (data.has_more) { return "The " + many; }
+        return "The " + results.length + " " + (results.length === 1 ? one : many);
+      }
       status.textContent = !results.length
         ? "Nothing in this catalogue is close in meaning to “" + query + "”."
         : weak
           ? "No book in this catalogue is a close match for “" + query
             + "”. These are the nearest it has, best match first."
-          : "The " + results.length + (results.length === 1 ? " book" : " books")
+          : howMany("book", "books")
             + " in this catalogue closest in meaning to “" + query
             + "”, best match first.";
       if (!results.length) { return; }
       if (data.sort === "popular") {
-        status.textContent = "The " + results.length + " close"
-          + (results.length === 1 ? " match" : " matches") + " in this catalogue to \u201C"
+        status.textContent = howMany("close match", "close matches") + " in this catalogue to \u201C"
           + query + "\u201D, most read first.";
         host.appendChild(element("p", "bookrs-note",
           "Books close in meaning to your words, ordered by how many readers here rated them."));
@@ -1050,7 +1055,7 @@
         status.textContent = weak
           ? "No book in this catalogue is a close match for “" + query
             + "”. These are the nearest it has."
-          : "The " + results.length + (results.length === 1 ? " book" : " books")
+          : howMany("book", "books")
             + " in this catalogue closest in meaning to “" + query + "”.";
         host.appendChild(element("p", "bookrs-note",
           "Ordered by meaning and by your " + n + (n === 1 ? " rating" : " ratings")

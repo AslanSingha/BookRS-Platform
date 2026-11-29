@@ -957,3 +957,12 @@ class TestRowEndNotes:
                   routes={ROUTE: personal(), SEARCHED: rows, **POPULAR})
         end = find(find(out["body"], cls="bookrs-searched")[0], cls="bookrs-end")[0]
         assert find(end, tag="a")[0]["href"] == "/cgi-bin/koha/opac-page.pl?page_id=8&bq=chinese%20war"
+
+
+def test_a_search_with_more_pages_gives_no_count_at_the_top():
+    out = run(path="/x", search="?bq=wizards", page=SEMANTIC, routes={
+        f"{API}/search/semantic": {"status": 200, "body": {
+            "sort": "meaning", "has_more": True, "results": books("Near A", "Near B", score=0.8)}}})
+    status = text(find(out["body"], cls="bookrs-note")[0])
+    assert status == "The books in this catalogue closest in meaning to “wizards”, best match first."
+    assert text(find(out["body"], cls="bookrs-count")[0]) == "Showing 2 books."
