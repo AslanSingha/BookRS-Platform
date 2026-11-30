@@ -264,9 +264,9 @@ it is why this file exists.
 
 A new container has an empty Zebra index, so the start-up exports and
 indexes every record before Koha's own keyword search works. On 30 November
-2026, with the full 883,545-record catalogue, the export ran at about 4,200
-records a minute (roughly 3½ hours) on one CPU core; the GPU plays no part.
-While it runs:
+2026, with the full 883,545-record catalogue, the export took 2 h 34 min and
+the indexing 23 min, just under 3 hours in all, on one CPU core; the GPU
+plays no part. While it runs:
 
 - the OPAC answers once part 2 has fixed the log ownership, and the BookRS
   rows and meaning search work, since they come from the platform;

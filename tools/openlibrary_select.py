@@ -18,9 +18,13 @@ Two rules decide the set.
 * Within a language, works that test entity resolution come first: a work
   already chosen in another language (a translation pair), a work that is
   also a UCSD book (a new edition of a book the library holds), a work
-  with several editions in the language. Up to EDITIONS_PER_WORK editions
-  of a work are taken; the rest of the quota is filled in a fixed,
-  hash-based order, so a rerun chooses the same books.
+  with several editions in the language. They may fill only CASE_SHARE of
+  the quota: the rest goes to works the library does not hold, so every
+  language also brings new books for search (without the limit, English
+  brought none, its whole quota going to new editions of UCSD books). If
+  a language runs out of new works, the cases fill the gap. Up to
+  EDITIONS_PER_WORK editions of a work are taken, in a fixed, hash-based
+  order, so a rerun chooses the same books.
 
     docker compose --profile fixture run --rm fixture \\
         python tools/openlibrary_select.py
@@ -38,6 +42,7 @@ import pandas as pd
 
 CAP = 400
 EDITIONS_PER_WORK = 3
+CASE_SHARE = 0.5   # at most this part of a language's quota for entity-resolution cases
 DETECT_CHARS = 500
 
 # Open Library's language codes -> the codes the detector (langdetect) can
@@ -76,7 +81,7 @@ def langdetect_detector():
 
 
 def select(cand: pd.DataFrame, links: pd.DataFrame, detect, cap: int = CAP,
-           per_work: int = EDITIONS_PER_WORK) -> pd.DataFrame:
+           per_work: int = EDITIONS_PER_WORK, case_share: float = CASE_SHARE) -> pd.DataFrame:
     """The chosen editions, each with its detected language and the reason
     its work came first ("translation", "ucsd", "editions" or "rest")."""
     cand = cand.copy()
@@ -112,24 +117,40 @@ def select(cand: pd.DataFrame, links: pd.DataFrame, detect, cap: int = CAP,
             return (not partner_chosen, not translated, work not in ucsd,
                     per_lang_work[work] < 2, _order(work))
 
+        def reason_of(r: tuple) -> str:
+            return ("translation" if not r[1] else "ucsd" if not r[2]
+                    else "editions" if not r[3] else "rest")
+
+        ranked = [(w, reason_of(rank(w))) for w in sorted(per_lang_work.index, key=rank)]
+        cases = [(w, why) for w, why in ranked if why != "rest"]
+        new = [(w, why) for w, why in ranked if why == "rest"]
         taken = 0
-        for work in sorted(per_lang_work.index, key=rank):
-            if taken >= cap:
-                break
-            r = rank(work)
-            reason = ("translation" if not r[1] else "ucsd" if not r[2]
-                      else "editions" if not r[3] else "rest")
-            took_here = 0
-            for row in editions_of[work].itertuples():
-                if took_here >= per_work or taken >= cap:
-                    break
-                if own_language(row):
-                    picked.append({**row._asdict(), "detected": detected[row.edition_key],
-                                   "reason": reason, "ucsd_book_ids": ucsd.get(work, [])})
-                    took_here += 1
-                    taken += 1
-            if took_here:
-                chosen_in[work].add(lang)
+
+        def take(works, limit) -> None:
+            nonlocal taken
+            for work, why in works:
+                if taken >= limit:
+                    return
+                if lang in chosen_in[work]:
+                    continue
+                took_here = 0
+                for row in editions_of[work].itertuples():
+                    if took_here >= per_work or taken >= limit:
+                        break
+                    if own_language(row):
+                        picked.append({**row._asdict(), "detected": detected[row.edition_key],
+                                       "reason": why, "ucsd_book_ids": ucsd.get(work, [])})
+                        took_here += 1
+                        taken += 1
+                if took_here:
+                    chosen_in[work].add(lang)
+
+        # Entity-resolution cases may fill only part of the quota, so that
+        # every language also brings works the library does not hold yet;
+        # whatever new works cannot fill goes back to the cases.
+        take(cases, int(cap * case_share))
+        take(new, cap)
+        take(cases, cap)
 
     out = pd.DataFrame(picked).drop(columns=["Index", "_order"], errors="ignore")
     return out

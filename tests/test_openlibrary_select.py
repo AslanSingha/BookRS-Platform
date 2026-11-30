@@ -89,23 +89,41 @@ class TestEntityResolutionCasesComeFirst:
         # compete for an English quota of one. The pair's English side wins.
         rows = [("es1", "w1", "spa", "es"), ("en1", "w1", "eng", "en")]
         rows += [(f"en{i}", f"o{i}", "eng", "en") for i in range(2, 22)]
-        sel = ols.select(_cand(*rows), NO_LINKS, _detect, cap=1)
+        sel = ols.select(_cand(*rows), NO_LINKS, _detect, cap=1, case_share=1)
         assert _keys(sel) == ["en1", "es1"]
         assert set(sel["reason"]) == {"translation"}
 
     def test_a_ucsd_book_comes_before_a_plain_one(self):
         rows = [(f"e{i}", f"w{i}", "dut", "nl") for i in range(20)]
         links = pd.DataFrame({"work_key": ["w13"], "ucsd_book_id": ["g42"]})
-        sel = ols.select(_cand(*rows), links, _detect, cap=1)
+        sel = ols.select(_cand(*rows), links, _detect, cap=1, case_share=1)
         assert _keys(sel) == ["e13"]
         assert sel.iloc[0]["reason"] == "ucsd" and list(sel.iloc[0]["ucsd_book_ids"]) == ["g42"]
 
     def test_a_work_with_several_editions_comes_before_a_single_one(self):
         rows = [(f"s{i}", f"w{i}", "por", "pt") for i in range(20)]
         rows += [("m1", "wm", "por", "pt"), ("m2", "wm", "por", "pt")]
-        sel = ols.select(_cand(*rows), NO_LINKS, _detect, cap=2)
+        sel = ols.select(_cand(*rows), NO_LINKS, _detect, cap=2, case_share=1)
         assert _keys(sel) == ["m1", "m2"]
         assert set(sel["reason"]) == {"editions"}
+
+
+class TestNewWorksKeepTheirShare:
+    LINKS = pd.DataFrame({"work_key": [f"u{i}" for i in range(10)],
+                          "ucsd_book_id": [f"g{i}" for i in range(10)]})
+
+    def test_cases_fill_only_their_share(self):
+        rows = [(f"c{i}", f"u{i}", "eng", "en") for i in range(10)]
+        rows += [(f"n{i}", f"w{i}", "eng", "en") for i in range(10)]
+        sel = ols.select(_cand(*rows), self.LINKS, _detect, cap=4)
+        assert sel["reason"].value_counts().to_dict() == {"ucsd": 2, "rest": 2}
+
+    def test_without_new_works_the_cases_fill_the_quota(self):
+        rows = [(f"c{i}", f"u{i}", "eng", "en") for i in range(10)]
+        rows += [("n1", "w1", "eng", "en")]
+        sel = ols.select(_cand(*rows), self.LINKS, _detect, cap=4)
+        assert sel["reason"].value_counts().to_dict() == {"ucsd": 3, "rest": 1}
+        assert sel["work_key"].is_unique
 
 
 def test_summary_counts_per_language():
