@@ -39,12 +39,14 @@ fi
 ```
 
 ```bash
-# 2. What a recreate loses: the plugin's files, RESTBasicAuth, the log
-#    ownership. Then restart Plack, so the plugin's routes are registered.
+# 2. What a recreate loses: the plugin's files, RESTBasicAuth, the time
+#    zone, the log ownership. Then restart Plack, so the plugin's routes are
+#    registered. Safe to run while a Zebra rebuild is still going.
 D=$(docker exec kohadev-koha-1 bash -c "grep -m1 -o '<pluginsdir>[^<]*' /etc/koha/sites/kohadev/koha-conf.xml | sed 's/<pluginsdir>//'") && \
 docker cp koha-plugin/Koha/. "kohadev-koha-1:$D/Koha/" && docker exec kohadev-koha-1 chown -R kohadev-koha: "$D/Koha" && \
 docker exec kohadev-koha-1 koha-shell kohadev -c "perl /kohadevbox/koha/misc/devel/install_plugins.pl" && \
 docker exec kohadev-koha-1 koha-mysql kohadev -e "UPDATE systempreferences SET value='1' WHERE variable='RESTBasicAuth';" && \
+docker exec kohadev-koha-1 sed -i 's#<timezone>.*</timezone>#<timezone>Asia/Phnom_Penh</timezone>#' /etc/koha/sites/kohadev/koha-conf.xml && \
 docker restart kohadev-memcached-1 && \
 docker exec kohadev-koha-1 chown -R kohadev-koha:kohadev-koha /var/log/koha/kohadev && \
 docker exec kohadev-koha-1 koha-plack --restart kohadev && sleep 30 && \
@@ -54,6 +56,15 @@ tools/demo.sh check
 `tools/demo.sh check` ends with `Ready.` when Koha, the plugin, the API and
 the scheduler all answer. A plugin `HTTP 000` in the first minute after the
 Plack restart is Koha still warming up: check again.
+
+If part 1 says `Recreating the Koha container` and then `Koha did not start`
+with a log ending in `exporting biblio` and a row of dots, nothing is wrong:
+a new container rebuilds Koha's search index (Zebra) for every record, and
+part 1 stops waiting after 30 minutes while the rebuild carries on. **Do
+not run part 1 again**: a second timeout removes the container and the
+rebuild starts over. Run part 2 as soon as the OPAC answers anything at all
+(a 500 counts), and let the rebuild finish on its own; see "A recreate
+rebuilds the search index" below.
 
 ## Bringing it down
 
@@ -248,6 +259,35 @@ message says what it means.
 
 That is the ordinary condition of integrating with software of this age, and
 it is why this file exists.
+
+### A recreate rebuilds the search index
+
+A new container has an empty Zebra index, so the start-up exports and
+indexes every record before Koha's own keyword search works. On 30 November
+2026, with the full 883,545-record catalogue, the export ran at about 4,200
+records a minute (roughly 3½ hours) on one CPU core; the GPU plays no part.
+While it runs:
+
+- the OPAC answers once part 2 has fixed the log ownership, and the BookRS
+  rows and meaning search work, since they come from the platform;
+- Koha's keyword search returns nothing or only part of the catalogue;
+- a page that answers `500` with `Can't open /var/log/koha/kohadev/opac-error.log
+  (Permission denied)` in `plack-error.log` is the root-owned log files again
+  ("Two log files come back owned by root" above): run the `chown` and the
+  Plack restart.
+
+The rebuild is the price of a recreate, and a recreate follows from the
+duplicate-user defect above, so a PC restart can cost an afternoon at this
+catalogue size.
+
+### The time zone does not survive a recreate
+
+The time zone is set in the container's own
+`/etc/koha/sites/kohadev/koha-conf.xml` (`<timezone>Asia/Phnom_Penh</timezone>`,
+29 November 2026), and a new container starts from ktd's default. Part 2 of
+the start-up sets it again. The platform reads Koha in a UTC session
+whatever zone Koha is set to, so a recreate that forgets the setting changes
+only the times Koha shows, never the platform's data.
 
 ### `RESTBasicAuth` does not survive a recreate
 
