@@ -1,7 +1,12 @@
 # Fixture building only: stocking the test library (Koha) with the UCSD
-# data (tools/ucsd_*.py). Not used by any service the model runs in.
+# data (tools/ucsd_*.py) and newer Open Library books
+# (tools/openlibrary_*.py; duckdb reads Open Library's Parquet copy on
+# Hugging Face, langdetect checks a description's language). Not used by
+# any service the model runs in.
 numpy==2.1.3
 pandas==2.2.3
 pyarrow==18.1.0
 pymarc==5.2.3
 pymysql==1.1.1
+duckdb==2.0.1
+langdetect==1.0.9
