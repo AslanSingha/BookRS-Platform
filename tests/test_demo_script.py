@@ -156,6 +156,25 @@ class TestCheck:
         assert "1 of 3 running" in r.stdout
         assert "Not ready" in r.stdout
 
+    def test_a_job_still_running_is_neither_ok_nor_failed(self, demo):
+        health = dict(HEALTH, jobs=[
+            {"job": "read", "ok": None, "running": True, "last_started": "2026-12-01T13:43:55.9+00:00",
+             "next_due": "2026-12-01T13:53:55+00:00"},
+            {"job": "refit", "ok": True, "running": False, "next_due": "tomorrow"}])
+        (demo.fake / "health.json").write_text(json.dumps(health))
+        r = demo("check")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "running since 2026-12-01T13:43:55 (UTC)" in r.stdout
+        assert "FAILED" not in r.stdout and r.stdout.rstrip().endswith("Ready.")
+
+    def test_a_run_that_never_finished_is_not_ready(self, demo):
+        health = dict(HEALTH, jobs=[{"job": "embed", "ok": None, "running": False,
+                                     "next_due": "01:30"}])
+        (demo.fake / "health.json").write_text(json.dumps(health))
+        r = demo("check")
+        assert r.returncode == 1
+        assert "job embed" in r.stdout and "INTERRUPTED" in r.stdout
+
     def test_a_source_the_platform_does_not_have(self, demo):
         (demo.fake / "sources.json").write_text(json.dumps({"sources": []}))
         r = demo("check")

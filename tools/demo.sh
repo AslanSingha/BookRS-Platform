@@ -115,8 +115,16 @@ else:
         + ("" if held == stored else ", catching up"))
 failed = False
 for j in health.get("jobs", []):
+    if j.get("running"):
+        # A run in progress has no outcome yet: neither ok nor failed.
+        row(f"job {j['job']}", f"running since {(j.get('last_started') or '?')[:19]} (UTC)")
+        continue
     failed |= not j.get("ok")
-    row(f"job {j['job']}", ("ok" if j.get("ok") else "FAILED") + f", next {j.get('next_due') or '?'}")
+    if j.get("ok") is None:
+        state = "INTERRUPTED (its last run never finished)"
+    else:
+        state = "ok" if j["ok"] else "FAILED"
+    row(f"job {j['job']}", f"{state}, next {j.get('next_due') or '?'}")
 sys.exit(1 if failed else 0)
 PY
     then

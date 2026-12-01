@@ -313,11 +313,7 @@ def health() -> dict:
         ).fetchone()
         # The built-in scheduler's last run of each job (bookrs/schedule.py):
         # whether reading Koha and refitting still happen, and when next.
-        runs = conn.execute(
-            "SELECT DISTINCT ON (job, source_id) job, source_id, every, "
-            "started_at, finished_at, ok, detail "
-            "FROM job_runs ORDER BY job, source_id, started_at DESC"
-        ).fetchall()
+        runs = conn.execute(_JOB_RUNS).fetchall()
     held = vectors.CATALOGUE.snapshot
     return {
         "status": "ok",
@@ -337,7 +333,27 @@ def health() -> dict:
     }
 
 
-def _job_status(job, source_id, every, started, finished, ok, detail) -> dict:
+# Each job's last run, and whether a run of it is going now: a run holds
+# the job's advisory lock (bookrs/schedule.py, ``holding``) and the lock
+# goes with the run, so a granted lock is a run in progress, while a run
+# with no outcome and no lock is one that was killed before it could say.
+# pg_locks shows a two-key advisory lock as classid (the first key, as an
+# unsigned 32-bit number), objid (the second) and objsubid 2.
+_JOB_RUNS = """
+    SELECT r.job, r.source_id, r.every, r.started_at, r.finished_at, r.ok, r.detail,
+           EXISTS (SELECT 1 FROM pg_locks l
+                   WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 2
+                     AND l.classid::bigint = (hashtext('bookrs.schedule.' || r.job)::bigint
+                                              & 4294967295)
+                     AND l.objid::bigint = COALESCE(r.source_id, 0)) AS running
+    FROM (SELECT DISTINCT ON (job, source_id) job, source_id, every,
+                 started_at, finished_at, ok, detail
+          FROM job_runs ORDER BY job, source_id, started_at DESC) r
+"""
+
+
+def _job_status(job, source_id, every, started, finished, ok, detail,
+                running=False) -> dict:
     from bookrs.schedule import next_due, parse_every
 
     try:
@@ -351,8 +367,10 @@ def _job_status(job, source_id, every, started, finished, ok, detail) -> dict:
         "every": every,
         "last_started": started.isoformat(),
         "last_finished": finished.isoformat() if finished else None,
-        # None while a run is still going, or when it was interrupted.
+        # None while a run is still going ("running"), or when its process
+        # was killed before it could record how it went.
         "ok": ok,
+        "running": bool(running),
         "detail": detail,
         "next_due": due.isoformat() if due else None,
     }

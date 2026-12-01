@@ -344,3 +344,25 @@ class TestHealth:
         assert refit["ok"] is True and refit["detail"] == "done in 42s"
         assert refit["every"] == "1d" and refit["source_id"] == 54
         assert datetime.fromisoformat(refit["next_due"]) == T + timedelta(days=1)
+
+    def test_health_tells_a_run_in_progress_from_one_that_was_killed(self, connect, monkeypatch):
+        """Neither has an outcome yet. The one in progress holds its job's
+        lock; the killed one's lock went with its process. On 1 Dec the
+        check called all three jobs FAILED seconds after they had started."""
+        pytest.importorskip("fastapi")
+        pytest.importorskip("psycopg_pool")
+        from fastapi.testclient import TestClient
+
+        with connect() as conn:
+            for job in ("read", "embed", "refit"):
+                conn.execute("INSERT INTO job_runs (job, source_id, every) VALUES (%s, 54, '1h')", (job,))
+        monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+        from bookrs.api import main
+        with schedule.holding(connect, "read", 54) as held, \
+                schedule.holding(connect, "refit", 55) as other_library:
+            assert held and other_library
+            with TestClient(main.app) as c:
+                jobs = {j["job"]: j for j in c.get("/health").json()["jobs"]}
+        assert jobs["read"]["running"] is True and jobs["read"]["ok"] is None
+        assert jobs["embed"]["running"] is False and jobs["embed"]["ok"] is None
+        assert jobs["refit"]["running"] is False      # the lock held is another library's
