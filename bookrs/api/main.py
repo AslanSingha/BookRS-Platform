@@ -872,10 +872,34 @@ def _norm(text: str) -> str:
     return t
 
 
+def _name_key(name: str) -> str:
+    """An author's name, its words run together (see ``_name_words``):
+    "J.K. Rowling" and "J. K. Rowling", "Théophile Gautier" and
+    "Theophile Gautier" are one author, in any script."""
+    return "".join(_name_words(name))
+
+
+def _name_words(name: str) -> list[str]:
+    """The words of an author's name, lower case, Latin accents dropped.
+    Letters, digits and marks make a word: Python's ``\\w`` leaves out the
+    marks that are vowels in Indic scripts ("किरण" is one word, not "क" and
+    "रण")."""
+    t = unicodedata.normalize("NFC", _ACCENTS.sub("", unicodedata.normalize("NFD", (name or "").lower())))
+    words, cur = [], []
+    for c in t:
+        if unicodedata.category(c)[0] in "LNM" and c != "_":
+            cur.append(c)
+        elif cur:
+            words.append("".join(cur))
+            cur = []
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
 def _first_author(work) -> str:
-    """The first author, letters and digits only: "J.K. Rowling" and
-    "J. K. Rowling" are one author, in any script."""
-    return re.sub(r"[\W_]", "", (work.authors[0] if work.authors else "").lower())
+    """The first author (see ``_name_key``)."""
+    return _name_key(work.authors[0] if work.authors else "")
 
 
 def _series(work) -> tuple[str, str] | None:
@@ -899,7 +923,7 @@ def _whole_title(work) -> str:
 def _name_parts(name: str) -> tuple[str, str]:
     """(surname, first initial) of an author's name, in any script:
     "C.C. Finlay" and "Charles Coleman Finlay" give ("finlay", "c")."""
-    words = [w for w in re.split(r"[\W_]+", (name or "").lower()) if w]
+    words = _name_words(name)
     return (words[-1], words[0][0]) if len(words) >= 2 else ((words[0], "") if words else ("", ""))
 
 
@@ -907,10 +931,8 @@ def _authors_meet(a, b) -> bool:
     """Whether two records name a common author: the same name among all
     their authors (co-authors listed in another order), or the same
     surname and first initial ("Louis Profeta", "Louis M. Profeta")."""
-    def norm(n):
-        return re.sub(r"[\W_]", "", (n or "").lower())
-    na = {norm(n) for n in (a.authors or []) if norm(n)}
-    nb = {norm(n) for n in (b.authors or []) if norm(n)}
+    na = {_name_key(n) for n in (a.authors or []) if _name_key(n)}
+    nb = {_name_key(n) for n in (b.authors or []) if _name_key(n)}
     if na & nb:
         return True
     pa, pb = _name_parts((a.authors or [""])[0]), _name_parts((b.authors or [""])[0])

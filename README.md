@@ -515,7 +515,23 @@ docker exec kohadev-koha-1 rm -f /kohadevbox/ol-first.mrc
 ```
 
 The scheduled read picks the new records up within 10 minutes and the
-hourly embed embeds them. The first 100 were imported on 30 Nov 2026.
+hourly embed embeds them. The first 100 were imported on 30 Nov 2026,
+the other 5,857 on 27 Dec 2026.
+
+**Scoring the same-book rules.** The answer key, by Koha record number,
+is made by reading Koha (read-only); the score runs the platform's own
+`_how_same` on every pair of records of one book (editions,
+translations, new editions of UCSD books) and on the records the
+platform would compare with them (same first author or whole title):
+recall per kind, wrongly grouped pairs (an upper bound: the key is
+incomplete), and why each miss was missed.
+
+```bash
+docker compose --profile fixture run --rm fixture python tools/openlibrary_answer_key.py
+docker compose run --rm -T -v "$PWD/data/openlibrary:/data" api \
+  python -m bookrs.evaluation.entity --source-id 54 --key /data/answer_key.csv \
+  --pairs /data/entity_pairs.csv
+```
 
 ### Embedding on a GPU
 

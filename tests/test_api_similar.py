@@ -284,6 +284,23 @@ class TestSameWork:
         assert _same_work(self._w("Harry Potter y La Camara Secreta (Harry Potter, #2)"),
                           self._w("Harry Potter y la cámara secreta"))
 
+    def test_an_author_named_with_or_without_accents_is_one_author(self):
+        # Found 27 Dec by the entity score: Open Library writes
+        # "Theophile Gautier", the UCSD catalogue "Théophile Gautier".
+        from bookrs.api.main import _first_author, _same_work
+        assert _same_work(self._w("Petit Prince", "Antoine de Saint-Exupery"),
+                          self._w("Petit Prince", "Antoine de Saint-Exupéry"))
+        assert _same_work(self._w("La hora de la estrella", "Clarice Lispector"),
+                          self._w("A hora da estrela", "Clárice Lispector"), 0.85)
+        assert not _same_work(self._w("Petit Prince", "Antoine de Saint-Exupery"),
+                              self._w("Vol de nuit", "Antoine de Saint-Exupéry"), 0.6)
+        # Only Latin accents: a script whose vowels are marks keeps them.
+        assert _first_author(self._w("x", "किरण")) != _first_author(self._w("x", "करण"))
+        assert _first_author(self._w("x", "프란츠 카프카")) == "프란츠카프카"
+        from bookrs.api.main import _name_parts
+        assert _name_parts("मुंशी प्रेमचंद") == ("प्रेमचंद", "म")
+        assert _first_author(self._w("x", "J.K. Rowling")) == _first_author(self._w("x", "J. K. Rowling"))
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")
