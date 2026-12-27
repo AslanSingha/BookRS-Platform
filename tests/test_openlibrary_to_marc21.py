@@ -62,6 +62,13 @@ class TestTheRecord:
         data = rec["008"].data
         assert len(data) == 40 and data[7:11] == "2021" and data[35:38] == "spa"
 
+    def test_the_fields_koha_requires_for_an_edit_are_filled(self, tmp_path):
+        """Koha's default framework makes 003 and 040$c mandatory: without
+        them the editor refuses to save a change to the record."""
+        (rec,) = _read([_book()], tmp_path)
+        assert rec["003"].data == "CPL"
+        assert rec["040"].get_subfields("a", "b", "c") == ["CPL", "eng", "CPL"]
+
     def test_the_source_is_recorded_and_linked(self, tmp_path):
         (rec,) = _read([_book()], tmp_path)
         assert _sub(rec, "035", "a") == ["(OpenLibrary)OL123M"]

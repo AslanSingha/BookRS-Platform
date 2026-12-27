@@ -17,6 +17,10 @@ Where each field lands, and the Koha column it becomes:
   ISBN              020$a             biblioitems.isbn
   publisher, year   260$b $c          biblioitems.publishercode, biblio.copyrightdate
   language, year    008/35-37, 041$a  (the record's coded data)
+  cataloguing       003, 040$a $b $c  the library's code: Koha's default
+                                      framework makes 003 and 040$c
+                                      mandatory, so a record without them
+                                      cannot be saved after an edit
   pages, series     300$a, 490$a      (shown in the OPAC)
   subjects          650 _4 $a         (shown in the OPAC; local terms)
   edition id        035$a, 856$u      biblioitems.url, the link to Open Library
@@ -107,10 +111,16 @@ def to_record(b: dict, branch: str = "CPL", itype: str = "BK") -> Record:
     title = clip(clean(b.get("title")), 2000)[0]
     year = b.get("year")
 
+    # The library's code as the record's identifier source and as the
+    # agency that catalogued it, in English. Koha's default framework
+    # requires 003 and 040$c: without them a librarian cannot save an edit
+    # (found 27 Dec 2026, editing an imported record).
+    rec.add_ordered_field(Field(tag="003", data=branch))
     rec.add_ordered_field(Field(tag="008", data=control_008(year, b["lang"])))
     for f in (
         field("020", "  ", ("a", isbn)),
         field("035", "  ", ("a", f"(OpenLibrary){ol_id}")),
+        field("040", "  ", ("a", branch), ("b", "eng"), ("c", branch)),
         field("041", "0 ", ("a", b["lang"])),
         field("100", "1 ", ("a", authors[0] if authors else "")),
         field("245", "10" if authors else "00", ("a", title),
