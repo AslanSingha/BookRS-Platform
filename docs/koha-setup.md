@@ -66,6 +66,10 @@ rebuild starts over. Run part 2 as soon as the OPAC answers anything at all
 (a 500 counts), and let the rebuild finish on its own; see "A recreate
 rebuilds the search index" below.
 
+When the demo is hosted ([`hosting.md`](hosting.md)), nothing more is
+needed after part 2: Tailscale and its two public addresses come back by
+themselves with Windows.
+
 ## Bringing it down
 
 There is no safe stop. `ktd down` removes the containers *and the volumes*,

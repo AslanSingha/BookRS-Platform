@@ -87,7 +87,7 @@ koha-plugin/        the OPAC pages, and the patron's routes inside Koha
 Docker services: `db`, `ingestion`, `embedding`, `recommend`, `api`; the
 scheduler's `schedule-read`, `schedule-embed`, `schedule-refit` (profile
 `schedule`); `test`; and `fixture` (profile `fixture`, the only one that
-writes to Koha: it loads the UCSD test data).
+writes to Koha: it loads the UCSD test data and newer Open Library books).
 
 **Endpoints**
 
@@ -130,7 +130,13 @@ writes to Koha: it loads the UCSD test data).
   can still show beside its volume. Every list shows one record per book,
   the edition most rated in the library; similar books and "Because you
   rated" also hold at most two books by one author. Goodreads' own work
-  ids would be exact, but the fixture does not carry them.
+  ids would be exact, but the fixture does not carry them. Two gaps
+  measured on Open Library books (30 Nov): series numbers are read only
+  in the Goodreads form "(Name, #1)", so a series written "Name 1" (as
+  library records often do) counts as unnumbered; and translations are
+  mostly kept apart from their originals, their descriptions being
+  written separately (text cosines 0.53–0.87 in four cases). A scorer
+  against the Open Library answer keys is the next step.
 - **Production hardening**: rate limiting and observability wait for a
   pilot library.
 
@@ -213,6 +219,10 @@ docker compose --profile schedule up -d
 The scheduler reads Koha, embeds and retrains on its own (see
 [Keeping it up to date](#keeping-it-up-to-date)). The embedding service
 downloads its model on first run and caches it in a named volume.
+
+To let others use the demo from their own browsers, while this computer
+is on: [`docs/hosting.md`](docs/hosting.md) publishes the OPAC and the
+API with Tailscale Funnel (free), at https://bookrs.royal-munsell.ts.net.
 
 ## Adding recommendations to the catalogue
 
@@ -466,6 +476,47 @@ docker compose exec schedule-refit python -m bookrs.schedule refit --now
 The API needs no restart: it takes in the new books while they are
 embedded (see "How quickly the API sees a change" below).
 
+### Newer books from Open Library (fixture)
+
+The UCSD catalogue stops around 2017. Three tools add newer books, in the
+languages the multilingual model reads, from Open Library's CC0 data
+(read as Parquet from its Hugging Face copy with DuckDB, so nothing large
+is downloaded). They read and write files under `data/openlibrary/`;
+only the import writes to Koha.
+
+```bash
+docker compose --profile fixture build fixture
+# 1. Candidates: editions 2018–2026, in one of the model's 50 languages,
+#    with a description of 150+ characters (about 8 minutes)
+docker compose --profile fixture run --rm fixture python tools/openlibrary_candidates.py
+# 2. Selection: the description must be in the book's own language;
+#    up to 400 editions a language, 3 a work, half of each quota for
+#    entity-resolution cases (translations, new editions of UCSD books)
+docker compose --profile fixture run --rm fixture python tools/openlibrary_select.py
+# 3. MARC21: first.mrc (100 records, a mix to follow through first)
+#    and rest.mrc
+docker compose --profile fixture run --rm fixture python tools/openlibrary_to_marc21.py
+```
+
+The selection (30 Nov 2026) holds 5,957 editions of 4,895 works in 40
+languages. The records carry no collection code (the library's genres
+are the UCSD labels) and no Open Library work key: the work keys, and
+the links from Open Library works to UCSD books by ISBN, stay in
+`selected.parquet` and `ucsd_links.parquet` as the answer keys for
+entity resolution, never shown to the platform. Import a file like the
+UCSD chunks, but with indexing (no `-si`) and never `-d`; not while a
+Zebra rebuild runs:
+
+```bash
+docker cp data/openlibrary/marc/first.mrc kohadev-koha-1:/kohadevbox/ol-first.mrc
+docker exec kohadev-koha-1 koha-shell kohadev -c \
+  "perl /kohadevbox/koha/misc/migration_tools/bulkmarcimport.pl -b -file /kohadevbox/ol-first.mrc --commit 1000"
+docker exec kohadev-koha-1 rm -f /kohadevbox/ol-first.mrc
+```
+
+The scheduled read picks the new records up within 10 minutes and the
+hourly embed embeds them. The first 100 were imported on 30 Nov 2026.
+
 ### Embedding on a GPU
 
 The embedding services encode on the CPU by default: a library's server
@@ -586,7 +637,11 @@ crontab's environment) for the read.
 
 `GET /health` reports `last_factorised` and `factorised_works`, and under
 `jobs` the built-in scheduler's last run of each job: when it started
-and finished, whether it succeeded, and when it is next due. A refit
+and finished, whether it succeeded, whether a run of it is going now
+(`running`: the run holds the job's lock), and when it is next due.
+`tools/demo.sh check` shows a job in progress as "running since …", and
+a run that never recorded an outcome and is not running (its process was
+killed, for example by a power cut) as INTERRUPTED. A refit
 that silently stops is the failure worth watching for: recommendations
 continue to be served from increasingly stale factors, plausibly and
 wrongly, with nothing in the output to suggest the model has not been
