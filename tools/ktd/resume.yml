@@ -1,0 +1,18 @@
+# BookRS: start the Koha container with tools/ktd/resume.sh, so a restart
+# reuses the setup and the Zebra index instead of redoing them; and let
+# Docker bring Koha and memcached back by themselves after Windows starts
+# (the database already comes back). Used through ktd's own -f option:
+#
+#   BOOKRS_DIR=$PWD ktd --persistent-db -f "$PWD/tools/ktd/resume.yml" up -d
+#
+# Always start Koha with this same command: a ktd command without this file
+# describes another container, and Docker would replace this one (a full
+# setup and re-index). See docs/koha-setup.md.
+services:
+    koha:
+        volumes:
+            - ${BOOKRS_DIR:?set BOOKRS_DIR to the BookRS-Platform folder}/tools/ktd/resume.sh:/bookrs/ktd-resume.sh:ro
+        command: ["/bin/bash", "/bookrs/ktd-resume.sh"]
+        restart: unless-stopped
+    memcached:
+        restart: unless-stopped

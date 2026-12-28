@@ -12,36 +12,38 @@ This file records how to run the instance and the defects that cost time.
 
 ## Starting it, with the platform
 
-After a PC restart, or whenever Koha is down. Run the two parts as two
-pastes, the second only after the first prints `Koha ready`.
+After a PC restart, or whenever Koha is down. From 28 December 2026 Koha
+starts through [`tools/ktd/resume.sh`](../tools/ktd/resume.sh), added with
+ktd's own `-f` option by [`tools/ktd/resume.yml`](../tools/ktd/resume.yml):
+a container that has been set up once starts its services only, on its
+existing Zebra index, in about a minute; Docker also brings Koha back by
+itself when Windows starts. Only a **new** container runs ktd's full setup
+and rebuilds the index (about 3 hours), and then part 2 below is needed.
 
 ```bash
-# 1. The platform, then Koha; the Koha container is recreated once if its
-#    start-up stops at "User kohadev-koha already exists" (see below).
+# 1. The platform, then Koha. Always this same ktd command: a ktd command
+#    without resume.yml describes another container, and Docker replaces
+#    this one (a full setup and re-index).
 cd ~/projects/BookRS-Platform && docker compose up -d && docker compose --profile schedule up -d
-koha_up() {
-  local T i=0; T=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  ktd --persistent-db up -d >/dev/null 2>&1
-  while [ $i -lt 180 ]; do
-    docker logs --since "$T" kohadev-koha-1 2>&1 | grep -q "started up" && return 0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/cgi-bin/koha/opac-main.pl)" = 200 ] && return 0
-    docker logs --since "$T" kohadev-koha-1 2>&1 | grep -q "User kohadev-koha already exists" && return 1
-    [ "$(docker inspect -f '{{.State.Running}}' kohadev-koha-1 2>/dev/null)" = true ] || return 1
-    sleep 10; i=$((i+1))
-  done
-  return 1
-}
-if koha_up || { echo "Recreating the Koha container"; docker rm -f kohadev-koha-1 >/dev/null && koha_up; }; then
-  echo "Koha ready"
+BOOKRS_DIR=$PWD ktd --persistent-db -f "$PWD/tools/ktd/resume.yml" up -d
+for i in $(seq 1 30); do docker exec kohadev-koha-1 test -e /ktd_ready 2>/dev/null && break; sleep 10; done
+if docker exec kohadev-koha-1 test -e /ktd_ready 2>/dev/null; then
+  echo "Koha ready"; tools/demo.sh check
+elif docker logs kohadev-koha-1 2>&1 | grep -q "running ktd's run.sh"; then
+  echo "A new container: full setup and re-index running (about 3 hours). Run part 2 when the OPAC answers."
 else
   echo "Koha did not start:"; docker logs --tail 20 kohadev-koha-1 2>&1
 fi
 ```
 
+If Docker has already brought Koha back after a restart, part 1 finds it
+running and changes nothing.
+
 ```bash
-# 2. What a recreate loses: the plugin's files, RESTBasicAuth, the time
-#    zone, the log ownership. Then restart Plack, so the plugin's routes are
-#    registered. Safe to run while a Zebra rebuild is still going.
+# 2. Only after a full setup (a new container): what a new container lacks
+#    is the plugin's files, RESTBasicAuth, the time zone and the log
+#    ownership. Then restart Plack, so the plugin's routes are registered.
+#    Safe to run while the Zebra rebuild is still going.
 D=$(docker exec kohadev-koha-1 bash -c "grep -m1 -o '<pluginsdir>[^<]*' /etc/koha/sites/kohadev/koha-conf.xml | sed 's/<pluginsdir>//'") && \
 docker cp koha-plugin/Koha/. "kohadev-koha-1:$D/Koha/" && docker exec kohadev-koha-1 chown -R kohadev-koha: "$D/Koha" && \
 docker exec kohadev-koha-1 koha-shell kohadev -c "perl /kohadevbox/koha/misc/devel/install_plugins.pl" && \
@@ -53,22 +55,21 @@ docker exec kohadev-koha-1 koha-plack --restart kohadev && sleep 30 && \
 tools/demo.sh check
 ```
 
+All of part 2 lives in the container's own filesystem and in the database,
+so a container that is only stopped and started keeps it: after a resumed
+start part 2 is not needed. A plugin change (a new `koha-plugin/` version)
+still needs its first three lines and the Plack restart.
+
 `tools/demo.sh check` ends with `Ready.` when Koha, the plugin, the API and
-the scheduler all answer. A plugin `HTTP 000` in the first minute after the
+the scheduler all answer. A plugin `HTTP 000` in the first minute after a
 Plack restart is Koha still warming up: check again.
 
-If part 1 says `Recreating the Koha container` and then `Koha did not start`
-with a log ending in `exporting biblio` and a row of dots, nothing is wrong:
-a new container rebuilds Koha's search index (Zebra) for every record, and
-part 1 stops waiting after 30 minutes while the rebuild carries on. **Do
-not run part 1 again**: a second timeout removes the container and the
-rebuild starts over. Run part 2 as soon as the OPAC answers anything at all
-(a 500 counts), and let the rebuild finish on its own; see "A recreate
-rebuilds the search index" below.
+During a full setup, the OPAC answers once part 2 has fixed the log
+ownership; see "A new container rebuilds the search index" below.
 
 When the demo is hosted ([`hosting.md`](hosting.md)), nothing more is
-needed after part 2: Tailscale and its two public addresses come back by
-themselves with Windows.
+needed: Tailscale and its two public addresses come back by themselves with
+Windows.
 
 ## Bringing it down
 
@@ -100,9 +101,13 @@ exists."
 container start, and that sequence is not idempotent. `koha-create` finds
 the instance already present, returns non-zero, and the container dies.
 
-**Workaround.** Remove the container and bring it up again against the
-existing database, which is what the start-up above does. The database
-volume is separate and is not touched.
+**Fix (28 December 2026).** `tools/ktd/resume.sh` replaces the entrypoint
+through `tools/ktd/resume.yml`: it runs ktd's `run.sh` only in a container
+with no finished setup (no `/ktd_ready`), and otherwise starts the services
+alone (Docker rewrites `/etc/hosts` and the hostname at each start, so it
+writes them again, and it clears pid files left by an unclean stop). Before
+it, the only way through was removing the container, which cost the Zebra
+rebuild below.
 
 ### MariaDB 11.8 dropped the `mysql` compatibility symlinks
 
@@ -264,7 +269,7 @@ message says what it means.
 That is the ordinary condition of integrating with software of this age, and
 it is why this file exists.
 
-### A recreate rebuilds the search index
+### A new container rebuilds the search index
 
 A new container has an empty Zebra index, so the start-up exports and
 indexes every record before Koha's own keyword search works. On 30 November
@@ -280,9 +285,10 @@ plays no part. While it runs:
   ("Two log files come back owned by root" above): run the `chown` and the
   Plack restart.
 
-The rebuild is the price of a recreate, and a recreate follows from the
-duplicate-user defect above, so a PC restart can cost an afternoon at this
-catalogue size.
+Until 28 December 2026 every PC restart meant a new container (the
+duplicate-user defect above), so a restart cost an afternoon at this
+catalogue size. With `tools/ktd/resume.sh` only a new container pays it: the
+first start with `resume.yml`, or after the Koha image changes.
 
 ### The time zone does not survive a recreate
 
