@@ -953,6 +953,37 @@ def _how_same(a, b, cosine: float | None = None) -> str | None:
     """Whether two records are one work (see above): "rule" when their
     authors, titles or series numbers say so, "text" when only their texts
     do, None when they are not."""
+    how = _how_same_by_titles(a, b, cosine)
+    if how == "rule" and _rule_cannot_join(a, b):
+        return None
+    return how
+
+
+# What the title rules may not join, seen 28 Dec in the fresh hand-marked
+# samples: a graphic-novel adaptation, a box set or collection, an excerpt
+# or a stated part, against the work ("The Lost Hero: The Graphic Novel",
+# "Wicked: The Wicked Years Vintage Collection", "Les Confessions - Livres I
+# à IV", "Ruin and Rising: Chapter 1"). Kept narrow: "Essays in Criticism"
+# (a Norton edition) and "Hunger Games Book 2" (a series number) are
+# editions, and still join.
+_SET = re.compile(r"\b(?:collection|box ?set|omnibus|cofanetto|colecci[oó]n|cole[cç][aã]o|"
+                  r"int[eé]grale)\b|\b(?:and|y|e|et|und)\s+(?:other|otros|otras|outros|outras|"
+                  r"autres|andere|altri|altre)\s", re.IGNORECASE)
+_PART = re.compile(r"\b(?:chapter|cap[ií]tulo|kapitel|excerpt|sampler)\b|"
+                   r"\blivres?\s+[ivx\d]+\s*(?:à|a|-|–)\s*[ivx\d]+\b|"
+                   r"\b(?:vol(?:ume)?\.?|part|teil|tome|tomo)\s+[ivx\d]+\s+(?:of|de|von|di)\s+[ivx\d]+\b",
+                   re.IGNORECASE)
+
+
+def _rule_cannot_join(a, b) -> bool:
+    """Whether two records the title rules join are still two books: one
+    is an adaptation, a set or a part that the other is not."""
+    ta, tb = a.title or "", b.title or ""
+    return any(bool(rx.search(ta)) != bool(rx.search(tb)) for rx in (_ADAPTATION, _SET, _PART))
+
+
+def _how_same_by_titles(a, b, cosine: float | None = None) -> str | None:
+    """``_how_same`` before the limits on the title rules."""
     if not _first_author(a) or not _first_author(b):
         return None
     if _first_author(a) != _first_author(b):

@@ -330,6 +330,27 @@ class TestSameWork:
                      ("Moby Dick: Complete and Unabridged", "Moby Dick")]:
             assert _same_work(w(a), w(b), 0.85), (a, b)
 
+    def test_the_title_rules_do_not_join_an_adaptation_a_set_or_a_part(self):
+        # Seen 28 Dec in the fresh hand-marked samples.
+        from bookrs.api.main import _how_same
+
+        def w(t):
+            return self._w(t, "Rick Riordan")
+        for a, b in [("Lost Hero", "The Lost Hero: The Graphic Novel"),
+                     ("De vloek van de Titaan", "De vloek van de Titaan : De graphic novel"),
+                     ("Wicked", "Wicked : The Wicked Years Vintage Collection"),
+                     ("Confessions", "Les Confessions - Livres I à IV"),
+                     ("Ruin and Rising", "Ruin and Rising: Chapter 1")]:
+            assert _how_same(w(a), w(b), 0.7) is None, (a, b)
+        # Editions still join by rule.
+        for a, b in [("Hamlet", "Hamlet: An Authoritative Text, Essays in Criticism (Norton Critical Edition)"),
+                     ("Catching Fire (The Hunger Games, #2)", "Catching Fire : Hunger Games Book 2"),
+                     ("Dune", "Dune: Deluxe Edition"),
+                     ("Fahrenheit 451", "Fahrenheit 451: And Related Readings"),
+                     ("Eye of the World", "Eye of the World : Book 1 of the Wheel of Time"),
+                     ("Poemas", "Poemas: Edgar Allan Poe")]:
+            assert _how_same(w(a), w(b), 0.7) == "rule", (a, b)
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")
