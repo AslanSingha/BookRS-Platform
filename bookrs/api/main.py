@@ -966,8 +966,7 @@ def _how_same(a, b, cosine: float | None = None) -> str | None:
 # à IV", "Ruin and Rising: Chapter 1"). Kept narrow: "Essays in Criticism"
 # (a Norton edition) and "Hunger Games Book 2" (a series number) are
 # editions, and still join.
-_SET = re.compile(r"\b(?:collection|box ?set|omnibus|cofanetto|colecci[oó]n|cole[cç][aã]o|"
-                  r"int[eé]grale)\b|\b(?:and|y|e|et|und)\s+(?:other|otros|otras|outros|outras|"
+_SET = re.compile(r"\b(?:collection|box ?set|omnibus|cofanetto|colecci[oó]n|cole[cç][aã]o)\b|\b(?:and|y|e|et|und)\s+(?:other|otros|otras|outros|outras|"
                   r"autres|andere|altri|altre)\s", re.IGNORECASE)
 _PART = re.compile(r"\b(?:chapter|cap[ií]tulo|kapitel|excerpt|sampler)\b|"
                    r"\blivres?\s+[ivx\d]+\s*(?:à|a|-|–)\s*[ivx\d]+\b|"
@@ -1031,9 +1030,10 @@ _NUMBERS = re.compile(r"(?<![\w.])(\d{1,3})(?![\w.])|(?<!\w)(i{1,3}|iv|vi{0,3}|i
 _COLLECTION = re.compile(
     r"\b(?:and|y|e|et|und|og|och|en|i|ve)\s+(?:other|otros|otras|outros|outras|autres|andere|"
     r"altri|altre|andra|andre|inne|diğer)\b|\b(?:collection|collected|omnibus|"
-    r"box ?set|cofanetto|colecci[oó]n|cole[cç][aã]o|int[eé]grale|obras|works|stories|tales|cuentos|"
+    r"box ?set|cofanetto|colecci[oó]n|cole[cç][aã]o|obras|works|stories|tales|cuentos|"
     r"contos|racconti|erz[aä]hlungen|poems|poemas|essays|ensayos|novellas)\b", re.IGNORECASE)
-# "Complete" and "Selected" alone name an edition ("Watchmen, Complete Edition",
+# "Complete" and "Selected" alone name an edition, and so does "intégrale" /
+# "integrale" ("édition intégrale": unabridged) ("Watchmen, Complete Edition",
 # "Complete and Unabridged"); "complete works" is caught above by "works".
 _ADAPTATION = re.compile(r"\bgraphic novel\b", re.IGNORECASE)
 

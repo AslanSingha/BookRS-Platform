@@ -327,7 +327,8 @@ class TestSameWork:
                      ("Fahrenheit 451", "Farenhajt 451"),
                      ("Pride and Prejudice", "Orgullo y prejuicio"),
                      ("Watchmen, Complete Edition", "Watchmen"),
-                     ("Moby Dick: Complete and Unabridged", "Moby Dick")]:
+                     ("Moby Dick: Complete and Unabridged", "Moby Dick"),
+                     ("Fleurs du Mal", "Fleurs du Mal - Edition Complète et Intégrale")]:
             assert _same_work(w(a), w(b), 0.85), (a, b)
 
     def test_the_title_rules_do_not_join_an_adaptation_a_set_or_a_part(self):
@@ -348,7 +349,8 @@ class TestSameWork:
                      ("Dune", "Dune: Deluxe Edition"),
                      ("Fahrenheit 451", "Fahrenheit 451: And Related Readings"),
                      ("Eye of the World", "Eye of the World : Book 1 of the Wheel of Time"),
-                     ("Poemas", "Poemas: Edgar Allan Poe")]:
+                     ("Poemas", "Poemas: Edgar Allan Poe"),
+                     ("Dracula", "Dracula : Edizione Integrale Illustrata")]:
             assert _how_same(w(a), w(b), 0.7) == "rule", (a, b)
 
     def test_a_boxed_set_is_a_number_of_its_own(self):
