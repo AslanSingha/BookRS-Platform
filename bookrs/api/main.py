@@ -863,8 +863,11 @@ _ACCENTS = re.compile(r"[\u0300-\u036f]")
 
 
 def _norm(text: str) -> str:
-    t = _ACCENTS.sub("", unicodedata.normalize("NFD", (text or "").lower()))
-    t = re.sub(r"[^\w\s]", " ", t)
+    t = unicodedata.normalize("NFC", _ACCENTS.sub("", unicodedata.normalize("NFD", (text or "").lower())))
+    # Letters, digits and marks are kept: Python's \w leaves out the marks
+    # that are vowels in Indic, Khmer and Thai ("សៀវភៅ" is one word, not "ស វភ").
+    t = "".join(c if c.isspace() or (unicodedata.category(c)[0] in "LNM" and c != "_") else " "
+                for c in t)
     t = re.sub(r"\s+", " ", t).strip()
     for art in _ARTICLES:
         if t.startswith(art):

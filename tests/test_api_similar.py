@@ -353,6 +353,14 @@ class TestSameWork:
                      ("Dracula", "Dracula : Edizione Integrale Illustrata")]:
             assert _how_same(w(a), w(b), 0.7) == "rule", (a, b)
 
+    def test_titles_keep_the_vowel_signs_of_indic_khmer_and_thai(self):
+        from bookrs.api.main import _norm, _same_work
+        assert _norm("សៀវភៅ") == "សៀវភៅ" and _norm("หนังสือ") == "หนังสือ"
+        assert _norm("किरण") != _norm("करण")
+        assert _norm("Órchloch: a tale") == "orchloch a tale"          # Latin accents still go
+        assert not _same_work(self._w("किरण", "प्रेमचंद"), self._w("करण", "प्रेमचंद"))
+        assert _same_work(self._w("गोदान", "प्रेमचंद"), self._w("गोदान", "प्रेमचंद"))
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")
