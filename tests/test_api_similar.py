@@ -301,6 +301,35 @@ class TestSameWork:
         assert _name_parts("मुंशी प्रेमचंद") == ("प्रेमचंद", "म")
         assert _first_author(self._w("x", "J.K. Rowling")) == _first_author(self._w("x", "J. K. Rowling"))
 
+    def test_text_alone_does_not_join_volumes_collections_or_adaptations(self):
+        # Measured 28 Dec on a hand-marked sample: most pairs joined by
+        # text alone were these, two books each.
+        from bookrs.api.main import _same_work
+
+        def w(t):
+            return self._w(t, "Some Author")
+        for a, b in [("Любимчик. Том 8", "Любимчик. Том 9"),
+                     ("Dom Quixote de la Mancha", "Don Quijote de la Mancha II"),
+                     ("Sus Novias de Bridgewater - Libros 1 - 3", "Sus Novias de Bridgewater Libros 4 - 6"),
+                     ("Alice's Adventures in Wonderland", "Alice's Adventures in Wonderland And Other Stories"),
+                     ("Metamorphosis Annotated", "La metamorfosis y otros cuentos"),
+                     ("Adventures of Tom Sawyer", "The Adventures of Tom Sawyer & Adventures of Huckleberry Finn"),
+                     ("Eye of the World : Book 1 of the Wheel of Time",
+                      "The Eye of the World: The Graphic Novel, Volume Three"),
+                     ("VIVRE CARD : BOOSTER PACK 悪夢！", "VIVRE CARD : STARTER SET Vol.2"),
+                     ("Throne of Glass : Der verwundete Krieger", "Throne of Glass : Herrscherin über Asche und Zorn")]:
+            assert not _same_work(w(a), w(b), 0.95), (a, b)
+        # Editions and translations still join by text.
+        for a, b in [("Metamorphosis Annotated", "Превращение"),
+                     ("Alice's Adventures in Wonderland", "alices adventures in wonderland 1932"),
+                     ("Scarlet Letter", "The Scarlet Letter and Related Readings"),
+                     ("Le Petit Prince", "The Little Prince: Pangeran Kecil"),
+                     ("Fahrenheit 451", "Farenhajt 451"),
+                     ("Pride and Prejudice", "Orgullo y prejuicio"),
+                     ("Watchmen, Complete Edition", "Watchmen"),
+                     ("Moby Dick: Complete and Unabridged", "Moby Dick")]:
+            assert _same_work(w(a), w(b), 0.85), (a, b)
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")

@@ -982,7 +982,74 @@ def _how_same(a, b, cosine: float | None = None) -> str | None:
         return None
     if sa or sb:
         return None                         # text never joins numbered and not
+    if _text_cannot_join(a, b):
+        return None
     return "text" if cosine is not None and cosine >= SAME_WORK_COSINE else None
+
+
+# What text alone may not join, measured 28 Dec on two hand-marked samples
+# (bookrs/evaluation/entity.py): of 68 pairs joined by text, 49 were two
+# books, mostly these. A volume, part or set number one title has and the
+# other lacks or holds otherwise ("Tom 8" and "Tom 9", "Don Quijote II",
+# "Libros 1 - 3"; four-figure years left out: "1932", "1984"); a collection
+# against a single work ("... and Other Stories", "Complete Collection");
+# one work against a volume holding it with another ("Tom Sawyer & Huckleberry
+# Finn"); a graphic-novel adaptation against the book; and one main title
+# with two other subtitles (see _text_cannot_join).
+_NUMBERS = re.compile(r"(?<![\w.])(\d{1,3})(?![\w.])|(?<!\w)(i{1,3}|iv|vi{0,3}|ix|x)$")
+_COLLECTION = re.compile(
+    r"\b(?:and|y|e|et|und|og|och|en|i|ve)\s+(?:other|otros|otras|outros|outras|autres|andere|"
+    r"altri|altre|andra|andre|inne|diğer)\b|\b(?:collection|collected|omnibus|"
+    r"box ?set|cofanetto|colecci[oó]n|cole[cç][aã]o|int[eé]grale|obras|works|stories|tales|cuentos|"
+    r"contos|racconti|erz[aä]hlungen|poems|poemas|essays|ensayos|novellas)\b", re.IGNORECASE)
+# "Complete" and "Selected" alone name an edition ("Watchmen, Complete Edition",
+# "Complete and Unabridged"); "complete works" is caught above by "works".
+_ADAPTATION = re.compile(r"\bgraphic novel\b", re.IGNORECASE)
+
+
+def _volume_numbers(work) -> frozenset:
+    """The volume, part or set numbers in a title less its series marker."""
+    t = _SERIES.sub("", work.title or "").lower()
+    found = set()
+    for m in _NUMBERS.finditer(re.sub(r"[^\w\s]", " ", t).strip()):
+        found.add(m.group(1) or m.group(2))
+    return frozenset(n.lstrip("0") or "0" for n in found)
+
+
+def _text_cannot_join(a, b) -> bool:
+    """Whether two records, alike in text, are still two books by their
+    titles (see above)."""
+    if _volume_numbers(a) != _volume_numbers(b):
+        return True
+    ta, tb = a.title or "", b.title or ""
+    if bool(_COLLECTION.search(ta)) != bool(_COLLECTION.search(tb)):
+        return True
+    if bool(_ADAPTATION.search(ta)) != bool(_ADAPTATION.search(tb)):
+        return True
+    wa, wb = _whole_title(a), _whole_title(b)
+    for short, long_, raw in ((wa, wb, tb), (wb, wa, ta)):
+        if short and long_ != short and long_.startswith(short + " "):
+            rest = long_[len(short):].split()
+            if rest[:2] == ["and", "related"]:
+                continue                    # "... and Related Readings": an edition
+            if rest and rest[0] in ("and", "y", "e", "et", "und", "og", "och", "ve"):  # not "en": Spanish "in"
+                return True
+            if re.search(r"[&;]", raw):
+                return True
+    # One main title, two other subtitles: items of one set ("VIVRE CARD:
+    # BOOSTER PACK ..."), volumes under one name ("Throne of Glass : Der
+    # verwundete Krieger"). An edition adds a subtitle; it does not swap one.
+    sub_a, sub_b = _subtitle(a), _subtitle(b)
+    if sub_a and sub_b and sub_a != sub_b and _base_title(a) == _base_title(b):
+        return True
+    return False
+
+
+def _subtitle(work) -> str:
+    """The title after its main title (":" or a spaced dash), normalised."""
+    title = _SERIES.sub("", work.title or "")
+    parts = re.split(r":|\s[-\u2013\u2014]\s", title, maxsplit=1)
+    return _norm(parts[1]) if len(parts) == 2 else ""
 
 
 def _same_work(a, b, cosine: float | None = None) -> bool:

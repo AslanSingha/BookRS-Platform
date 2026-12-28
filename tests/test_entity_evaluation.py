@@ -305,3 +305,13 @@ def test_a_through_sample_draws_only_pairs_joined_through_others():
              P(9, 10, "not-same", None, in_list=True, chained=True)]
     assert [(p.a, p.b) for p in entity.draw_sample(pairs, 10, through=True)] == [(3, 4)]
     assert [(p.a, p.b) for p in entity.draw_sample(pairs, 10)] == [(1, 2)]
+
+
+def test_a_fresh_sample_skips_marked_pairs_and_can_keep_to_the_list():
+    P = entity.Pair
+    pairs = [P(i, i + 1, "not-same", "text", in_list=(i % 2 == 0)) for i in range(0, 40, 2)]
+    pairs += [P(i, i + 1, "not-same", "text", in_list=False) for i in range(41, 60, 2)]
+    marked = {(0, 1), (2, 3)}
+    got = entity.draw_sample(pairs, 100, seed=2, listed=True, skip=frozenset(marked))
+    assert {(p.a, p.b) for p in got} == {(i, i + 1) for i in range(4, 40, 2)}
+    assert entity.draw_sample(pairs, 5, seed=2) != entity.draw_sample(pairs, 5, seed=3)

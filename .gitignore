@@ -19,12 +19,16 @@ dist/
 *.npy
 *.pkl
 
-# Harvested data / research artifacts
-/data/
+# Harvested data / research artifacts. Kept: the hand-marked samples the
+# entity-resolution precision rests on (bookrs/evaluation/entity.py).
+/data/*
+!/data/openlibrary/
+/data/openlibrary/*
 *.parquet
 *.csv
 *.gz
 page_*.xml
+!/data/openlibrary/entity_sample*.csv
 
 # IDE / OS
 .idea/
@@ -40,5 +44,4 @@ report/
 BookRS-Platform_Technical_Report.docx
 .venv-export/
 models/minilm-onnx/fp32/
-data/
 models/minilm-onnx/int8/

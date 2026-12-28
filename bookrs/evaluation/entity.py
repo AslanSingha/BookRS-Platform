@@ -462,18 +462,22 @@ SAMPLE_COLUMNS = ["n", "one_book", "title_a", "author_a", "title_b", "author_b",
 OPAC = "http://localhost:8080/cgi-bin/koha/opac-detail.pl?biblionumber="
 
 
-def draw_sample(pairs: list[Pair], n: int, seed: int = 1, through: bool = False) -> list[Pair]:
+def draw_sample(pairs: list[Pair], n: int, seed: int = 1, through: bool = False,
+                listed: bool = False, skip=frozenset()) -> list[Pair]:
     """``n`` of the pairs grouped though the key says two books, at random
     (a fixed seed: a rerun draws the same pairs). ``through``: instead, of
-    the pairs a list joins only through other records (not pair by pair)."""
+    the pairs a list joins only through other records (not pair by pair).
+    ``listed``: only pairs the list also groups. ``skip``: pairs already
+    marked, left out, so a new sample is new pairs."""
     import random
 
     if through:
         doubtful = sorted((p for p in pairs if p.kind == "not-same" and p.in_list and not p.same
                            and not p.chained), key=lambda p: (p.a, p.b))
     else:
-        doubtful = sorted((p for p in pairs if p.kind == "not-same" and p.same),
-                          key=lambda p: (p.a, p.b))
+        doubtful = sorted((p for p in pairs if p.kind == "not-same" and p.same
+                           and (p.in_list or not listed)), key=lambda p: (p.a, p.b))
+    doubtful = [p for p in doubtful if (p.a, p.b) not in skip]
     return random.Random(seed).sample(doubtful, min(n, len(doubtful)))
 
 
@@ -626,7 +630,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="Write this many doubtful pairs (grouped, the key says two books) to --marks, to mark by hand.")
     ap.add_argument("--marks", action="append", default=[],
                     help="A sample CSV: written with --sample, else read back for the precision; "
-                         "may be given more than once.")
+                         "may be given more than once. With --sample the last is written and the "
+                         "pairs marked in the others are left out of the draw.")
+    ap.add_argument("--seed", type=int, default=1, help="With --sample: the draw's seed.")
+    ap.add_argument("--listed", action="store_true",
+                    help="With --sample: only pairs an author's list also groups.")
     ap.add_argument("--through", action="store_true",
                     help="With --sample: draw the pairs a list joins only through other records.")
     a = ap.parse_args(argv)
@@ -656,7 +664,11 @@ def main(argv: list[str] | None = None) -> int:
         if os.path.exists(out) and any(read_marks(out)[:2]):
             print(f"\n{out} already has marks: not overwritten (move it away to draw again)")
         else:
-            write_sample(out, draw_sample(pairs, a.sample, through=a.through), works)
+            skip = set()
+            for path in a.marks[:-1]:
+                skip |= set(read_marked_pairs(path))
+            write_sample(out, draw_sample(pairs, a.sample, seed=a.seed, through=a.through,
+                                          listed=a.listed, skip=frozenset(skip)), works)
             print(f"\n{a.sample} doubtful pairs to mark -> {out} (column one_book: y or n)")
     elif a.marks:
         marks = {}
