@@ -361,6 +361,23 @@ class TestSameWork:
         assert not _same_work(self._w("किरण", "प्रेमचंद"), self._w("करण", "प्रेमचंद"))
         assert _same_work(self._w("गोदान", "प्रेमचंद"), self._w("गोदान", "प्रेमचंद"))
 
+    def test_a_series_number_written_book_tome_or_in_words(self):
+        # Found 28 Dec among the entity score's misses.
+        from bookrs.api.main import _same_work, _series
+
+        def w(t):
+            return self._w(t, "J.R.R. Tolkien")
+        king = w("Return of the King (the Lord of the Rings, Book 3)")
+        assert _series(king) == ("lord of the rings", "3")
+        assert _series(w("Terre (Les Rougon-Macquart, Tome 15)")) == ("rougon macquart", "15")
+        assert _series(w("The Scarlet Letter (Oxford Bookworms Library 4)")) is None
+        assert _same_work(w("Return of the King"), king)
+        assert _same_work(w("Return of the King : The Lord of the Rings : Part Three"), king, 0.5)
+        assert not _same_work(w("The Two Towers (the Lord of the Rings, Book 2)"), king, 0.9)
+        assert not _same_work(w("Return of the King : Part Two"), w("Return of the King : Part Three"), 0.9)
+        # Number words count only after a part word.
+        assert _same_work(self._w("One of Us Is Lying", "K. M."), self._w("En av oss lyver", "K. M."), 0.85)
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")

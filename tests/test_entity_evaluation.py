@@ -83,7 +83,7 @@ class TestDecisions:
         assert why(_w(1, "Dune", "Frank Herbert"), _w(2, "Dune", "F. Herbert")) == "another first author"
         assert why(_w(1, "X (S, #1)", "A B"), _w(2, "X (S, #2)", "A B")) == "different series numbers"
         assert why(_w(1, "X (S, #1)", "A B"), _w(2, "Y", "A B")) == "numbered vs not"
-        assert why(_w(1, "X (S, #1)", "A B"), _w(2, "Y (Saga, vol. 1)", "A B")) == \
+        assert why(_w(1, "X (S, #1)", "A B"), _w(2, "Y (Saga 1)", "A B")) == \
             "numbered vs not: number written another way"
         assert why(_w(1, "X", "A B"), _w(2, "Y", "A B"), None) == "no vector"
 

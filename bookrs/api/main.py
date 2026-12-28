@@ -856,7 +856,11 @@ SAME_WORK_MARGIN = 0.05
 SIMILAR_PER_AUTHOR = 2
 
 _SERIES = re.compile(
-    r"\(([^()#]*?),?\s*#\s*(\d+(?:\.\d+)?(?:\s*[-\u2013]\s*\d+(?:\.\d+)?)?)\)\s*$")
+    r"\(([^()#]*?),?\s*(?:#|(?:book|vol\.?|volume|tome|tomo|band|bd\.|libro|livro|deel|cilt)\s+)"
+    r"\s*(\d+(?:\.\d+)?(?:\s*[-\u2013]\s*\d+(?:\.\d+)?)?)\)\s*$", re.IGNORECASE)
+# Besides the Goodreads "(Name, #3)": "(the Lord of the Rings, Book 3)",
+# "(Rougon-Macquart, Tome 15)". Found 28 Dec among the misses of the
+# entity score as "number written another way".
 # Accents dropped when comparing titles ("Órchloch", "Orchloch"); only the
 # Latin combining marks, so a script whose vowels are marks keeps them.
 _ACCENTS = re.compile(r"[\u0300-\u036f]")
@@ -1030,6 +1034,18 @@ def _how_same_by_titles(a, b, cosine: float | None = None) -> str | None:
 # Finn"); a graphic-novel adaptation against the book; and one main title
 # with two other subtitles (see _text_cannot_join).
 _NUMBERS = re.compile(r"(?<![\w.])(\d{1,3})(?![\w.])|(?<!\w)(i{1,3}|iv|vi{0,3}|ix|x)$")
+# A number in words or Roman numerals after a part word ("Part Three",
+# "Book II", "Livro Um") is that number: "Return of the King: Part Three"
+# and "Return of the King (the Lord of the Rings, Book 3)" are one book.
+_PART_WORD = re.compile(
+    r"\b(?:part|parte|partie|teil|deel|book|livro|libro|livre|volume|vol|tome|tomo|band)\s+"
+    r"(one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|uno|dos|tres|um|dois|"
+    r"tr[eê]s|un|deux|trois|eins|zwei|drei|i{1,3}|iv|vi{0,3}|ix|x)\b", re.IGNORECASE)
+_WORD_NUMBER = {"one": "1", "first": "1", "uno": "1", "um": "1", "un": "1", "eins": "1", "i": "1",
+                "two": "2", "second": "2", "dos": "2", "dois": "2", "deux": "2", "zwei": "2", "ii": "2",
+                "three": "3", "third": "3", "tres": "3", "três": "3", "trois": "3", "drei": "3", "iii": "3",
+                "four": "4", "iv": "4", "five": "5", "v": "5", "six": "6", "vi": "6", "seven": "7",
+                "vii": "7", "eight": "8", "viii": "8", "nine": "9", "ix": "9", "ten": "10", "x": "10"}
 _COLLECTION = re.compile(
     r"\b(?:and|y|e|et|und|og|och|en|i|ve)\s+(?:other|otros|otras|outros|outras|autres|andere|"
     r"altri|altre|andra|andre|inne|diğer)\b|\b(?:collection|collected|omnibus|"
@@ -1043,10 +1059,16 @@ _ADAPTATION = re.compile(r"\bgraphic novel\b", re.IGNORECASE)
 
 def _volume_numbers(work) -> frozenset:
     """The volume, part or set numbers in a title less its series marker."""
-    t = _SERIES.sub("", work.title or "").lower()
+    title = work.title or ""
     found = set()
+    m = _SERIES.search(title)
+    if m and not m.group(1).strip():
+        found.add(m.group(2))              # "(Book 3)": a number with no series name
+    t = _SERIES.sub("", title).lower()
+    t = _PART_WORD.sub(lambda m: " " + _WORD_NUMBER[m.group(1).lower()] + " ", t)
     for m in _NUMBERS.finditer(re.sub(r"[^\w\s]", " ", t).strip()):
-        found.add(m.group(1) or m.group(2))
+        n = m.group(1) or m.group(2)
+        found.add(_WORD_NUMBER.get(n, n))
     return frozenset(n.lstrip("0") or "0" for n in found)
 
 
