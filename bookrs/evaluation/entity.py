@@ -37,9 +37,10 @@ pair is an upper bound: examples are printed to check by eye.
 
 Each pair is decided by ``_how_same`` with the cosine of the two stored
 vectors, pair by pair. In a list, a "text" decision also needs a margin
-over the author's other books (``SAME_WORK_MARGIN``); that is a property
-of the list, not of the pair, and is left out here, so text decisions are
-counted slightly more readily than a list would.
+over the author's other books (``SAME_WORK_MARGIN``), and a list joins
+records through others. The score is given both ways: pair by pair, and
+as each author's list groups them (``list_decisions``), the way a reader
+sees it.
 
 Misses are sorted by what stopped them, for deciding which rule to change:
 another first author; one record numbered in its series and the other
@@ -88,6 +89,7 @@ class Pair:
     cosine: float | None = None
     why: str = ""             # for a miss, what stopped it
     chained: bool = False     # one book only through a chain of works (see key_works)
+    in_list: bool | None = None   # grouped in the author's list (see list_decisions)
 
 
 class _Groups:
@@ -198,6 +200,50 @@ def decide(pairs: list[Pair], works: dict, cosine, main) -> None:
         p.same = main._how_same(a, b, p.cosine)
         if p.same is None and p.kind != "not-same":
             p.why = why_missed(a, b, p.cosine, main)
+
+
+def list_decisions(pairs: list[Pair], works: dict, cosine, main) -> None:
+    """Whether each pair is grouped as a list groups it, not pair by pair.
+
+    A list (``_one_per_work``) joins a record by text only when it is
+    closer, by SAME_WORK_MARGIN, to one book than to the author's other
+    books in the list, and joins through other records (A like B by text,
+    B like C by rule). Here each author's list is every record of theirs
+    in the score (the key's records and those compared with them), in
+    record order, as a search for that author would list them; the most
+    rivals a list can hold, so the margin is at its strictest. (``works``:
+    every record loaded, rivals in no pair too.) Two records
+    under other first authors are joined in a list by rule only, so their
+    pair decision stands."""
+    by_author: dict[str, list] = defaultdict(list)
+    for wid in sorted(works):
+        w = works[wid]
+        if main._first_author(w):
+            by_author[main._first_author(w)].append(w)
+    group_of: dict[int, int] = {}
+    n = 0
+    for shelf in by_author.values():
+        for g in main._work_groups(shelf, cosine):
+            n += 1
+            for m in g["members"]:
+                group_of[m.id] = n
+    for p in pairs:
+        a, b = works.get(p.a), works.get(p.b)
+        if a is None or b is None:
+            p.in_list = None
+        elif main._first_author(a) and main._first_author(a) == main._first_author(b):
+            p.in_list = group_of.get(p.a) == group_of.get(p.b) and p.a in group_of
+        else:
+            p.in_list = bool(p.same)
+
+
+def as_listed(pairs: list[Pair]) -> list[Pair]:
+    """The pairs with the list's decision as theirs: the pair decision when
+    the list kept it, "through" for a pair the list joined through other
+    records, None for one it kept apart."""
+    from dataclasses import replace
+
+    return [replace(p, same=(p.same or "through") if p.in_list else None) for p in pairs]
 
 
 def summarise(pairs: list[Pair]) -> dict:
@@ -320,6 +366,7 @@ def run(conn, source_id: int, key_rows: list[dict]) -> tuple[list[Pair], dict, d
         summaries[w.id] = w
     cosine = _cosine_from(conn, {i for i in others if i > 0})
     decide(pairs, summaries, cosine, main)
+    list_decisions(pairs, summaries, cosine, main)
     return pairs, summaries, summarise([p for p in pairs if not p.chained])
 
 
@@ -403,6 +450,168 @@ def chain_report(pairs: list[Pair], works: dict, rows) -> str:
     return "\n".join(lines)
 
 
+# -- a sample checked by hand -------------------------------------------------
+#
+# The key says "two books" for many pairs that are one book (an edition with
+# no ISBN in common), so the precision above is a lower bound. A random
+# sample of those pairs, marked by hand, estimates the share that are one
+# book; the pairs the key itself calls one book are taken as one book.
+
+SAMPLE_COLUMNS = ["n", "one_book", "title_a", "author_a", "title_b", "author_b", "cosine",
+                  "decision", "opac_a", "opac_b", "work_a", "work_b"]
+OPAC = "http://localhost:8080/cgi-bin/koha/opac-detail.pl?biblionumber="
+
+
+def draw_sample(pairs: list[Pair], n: int, seed: int = 1, through: bool = False) -> list[Pair]:
+    """``n`` of the pairs grouped though the key says two books, at random
+    (a fixed seed: a rerun draws the same pairs). ``through``: instead, of
+    the pairs a list joins only through other records (not pair by pair)."""
+    import random
+
+    if through:
+        doubtful = sorted((p for p in pairs if p.kind == "not-same" and p.in_list and not p.same
+                           and not p.chained), key=lambda p: (p.a, p.b))
+    else:
+        doubtful = sorted((p for p in pairs if p.kind == "not-same" and p.same),
+                          key=lambda p: (p.a, p.b))
+    return random.Random(seed).sample(doubtful, min(n, len(doubtful)))
+
+
+def write_sample(path: str, sample: list[Pair], works: dict) -> None:
+    """A CSV to mark in a spreadsheet: ``one_book`` y or n. UTF-8 with a
+    byte-order mark, so Excel shows every script."""
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(SAMPLE_COLUMNS)
+        for i, p in enumerate(sample, 1):
+            a, b = works.get(p.a), works.get(p.b)
+            w.writerow([i, "", *_title_author(a), *_title_author(b), "" if p.cosine is None else f"{p.cosine:.3f}", p.same,
+                        OPAC + str(getattr(a, "source_record_id", "")),
+                        OPAC + str(getattr(b, "source_record_id", "")), p.a, p.b])
+
+
+def read_marks(path: str) -> tuple[int, int, int]:
+    """(one book, two books, unmarked) from a marked sample."""
+    yes = no = blank = 0
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        head = fh.readline()
+        fh.seek(0)
+        # Excel saves with ";" between columns in some regions.
+        delim = max((",", ";", "\t"), key=head.count)
+        rows = csv.DictReader(fh, delimiter=delim)
+        if "one_book" not in (rows.fieldnames or []):
+            raise ValueError(f"{path}: no one_book column (columns: {rows.fieldnames})")
+        for row in rows:
+            v = (row.get("one_book") or "").strip().lower()
+            if v in ("y", "yes", "1"):
+                yes += 1
+            elif v in ("n", "no", "0"):
+                no += 1
+            else:
+                blank += 1
+    return yes, no, blank
+
+
+def read_marked_pairs(path: str) -> dict[tuple[int, int], bool]:
+    """(work_a, work_b) -> one book, for the rows marked y or n."""
+    out = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        head = fh.readline()
+        fh.seek(0)
+        for row in csv.DictReader(fh, delimiter=max((",", ";", "\t"), key=head.count)):
+            v = (row.get("one_book") or "").strip().lower()
+            if v in ("y", "yes", "1", "n", "no", "0"):
+                out[(int(row["work_a"]), int(row["work_b"]))] = v in ("y", "yes", "1")
+    return out
+
+
+def list_report(pairs: list[Pair], marks: dict | None) -> str:
+    """Recall and wrongly grouped pairs as an author's list groups them,
+    and, with marks, the precision: the share of one book among the marked
+    pairs the list still groups, applied to the doubtful pairs it groups.
+    Pairs the list joins only through other records were not in the
+    sample; they are counted, and counted at that share."""
+    lp = as_listed([p for p in pairs if not p.chained])
+    s = summarise(lp)
+    lines = ["", "As an author's list groups them (the margin rule, joins through other records):",
+             f"{'kind':<26} {'pairs':>7} {'grouped':>8} {'recall':>7} {'by rule':>8} {'by text':>8} {'through':>8}"]
+    names = {"editions": "same-language editions", "translations": "translations",
+             "ucsd-english": "new UCSD editions, Eng.", "ucsd-other": "new UCSD editions, other",
+             "not-same": "not one book (compared)"}
+    for k, name in names.items():
+        ps = [p for p in lp if p.kind == k and p.why != "not in the platform"]
+        g = [p for p in ps if p.same]
+        rec = "" if k == "not-same" else (f"{len(g) / len(ps):.3f}" if ps else "—")
+        lines.append(f"{name:<26} {len(ps):>7,} {len(g):>8,} {rec:>7} {sum(p.same == 'rule' for p in g):>8,} "
+                     f"{sum(p.same == 'text' for p in g):>8,} {sum(p.same == 'through' for p in g):>8,}")
+    rec = "—" if s["recall"] is None else f"{s['recall']:.3f}"
+    lines.append(f"recall {rec}")
+    if marks:
+        doubt = [p for p in lp if p.kind == "not-same" and p.same]
+        tp = sum(s[k]["grouped"] for k in ("editions", "translations", "ucsd-english", "ucsd-other"))
+        n = tp + len(doubt)
+        strata = {"pair": [p for p in doubt if p.same != "through"],
+                  "through": [p for p in doubt if p.same == "through"]}
+        est = lo_sum = hi_sum = 0.0
+        share_of = {}
+        for name, ps in strata.items():
+            kept = [marks[(p.a, p.b)] for p in ps if (p.a, p.b) in marks]
+            if kept:
+                share_of[name] = (sum(kept), len(kept))
+        for name, ps in strata.items():
+            # A group with no marks of its own is counted at the other's share.
+            yes, k = share_of.get(name) or share_of.get("pair") or share_of.get("through") or (0, 0)
+            if not k:
+                continue
+            lo, hi = wilson(yes, k)
+            est += len(ps) * yes / k
+            lo_sum += len(ps) * lo
+            hi_sum += len(ps) * hi
+            label = ("joined pair by pair" if name == "pair" else "joined only through other records")
+            if name in share_of:
+                lines.append(f"doubtful pairs {label}: {len(ps):,}; marked {k}, {yes} one book "
+                             f"(share {yes / k:.2f}, 95% {lo:.2f}–{hi:.2f})")
+            else:
+                lines.append(f"doubtful pairs {label}: {len(ps):,}; none marked, counted at the other "
+                             f"group's share {yes / k:.2f}")
+        if share_of and n:
+            lines.append(f"precision {(tp + est) / n:.3f} (95% {(tp + lo_sum) / n:.3f}–{(tp + hi_sum) / n:.3f}), "
+                         f"of {n:,} pairs grouped (each group's interval at its own bound: wider, not narrower)")
+        apart = [p for p in pairs if p.kind == "not-same" and p.same and not p.in_list and (p.a, p.b) in marks]
+        lines.append(f"marked pairs the list keeps apart: {len(apart)} "
+                     f"({sum(not marks[(p.a, p.b)] for p in apart)} of them two books)")
+    return "\n".join(lines)
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """The Wilson 95% interval of a share k/n."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    d = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / d
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return max(0.0, mid - half), min(1.0, mid + half)
+
+
+def precision_from_marks(s: dict, yes: int, no: int) -> str:
+    """Precision with the doubtful pairs' share of one book taken from the
+    marks: (pairs the key calls one book + doubtful pairs x share) / all
+    pairs grouped, and the same with the share's 95% bounds."""
+    tp = sum(s[k]["grouped"] for k in ("editions", "translations", "ucsd-english", "ucsd-other"))
+    doubt = s["not-same"]["grouped"]
+    if yes + no == 0 or tp + doubt == 0:
+        return "no pairs marked y or n"
+    share = yes / (yes + no)
+    lo, hi = wilson(yes, yes + no)
+    est = (tp + doubt * share) / (tp + doubt)
+    lo_p, hi_p = (tp + doubt * lo) / (tp + doubt), (tp + doubt * hi) / (tp + doubt)
+    return (f"marked {yes + no} doubtful pairs: {yes} one book, {no} two books "
+            f"(share {share:.2f}, 95% {lo:.2f}–{hi:.2f}).\n"
+            f"precision {est:.3f} (95% {lo_p:.3f}–{hi_p:.3f}): {tp:,} pairs the key calls one book "
+            f"+ {doubt:,} doubtful pairs x {share:.2f}, of {tp + doubt:,} pairs grouped")
+
+
 def _title_author(w) -> tuple[str, str]:
     return (getattr(w, "title", "") or "", "; ".join(getattr(w, "authors", None) or []))
 
@@ -413,6 +622,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source-id", type=int, required=True)
     ap.add_argument("--key", required=True, help="answer_key.csv (tools/openlibrary_answer_key.py)")
     ap.add_argument("--pairs", default=None, help="Also write every pair and its decision here.")
+    ap.add_argument("--sample", type=int, default=0,
+                    help="Write this many doubtful pairs (grouped, the key says two books) to --marks, to mark by hand.")
+    ap.add_argument("--marks", action="append", default=[],
+                    help="A sample CSV: written with --sample, else read back for the precision; "
+                         "may be given more than once.")
+    ap.add_argument("--through", action="store_true",
+                    help="With --sample: draw the pairs a list joins only through other records.")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
@@ -434,6 +650,22 @@ def main(argv: list[str] | None = None) -> int:
                 w.writerow([p.a, p.b, p.kind, int(p.chained), p.same or "", "" if p.cosine is None else f"{p.cosine:.4f}",
                             p.why, *_title_author(works.get(p.a)), *_title_author(works.get(p.b))])
         print(f"\nevery pair -> {a.pairs}")
+    marks = None
+    if a.sample and a.marks:
+        out = a.marks[-1]
+        if os.path.exists(out) and any(read_marks(out)[:2]):
+            print(f"\n{out} already has marks: not overwritten (move it away to draw again)")
+        else:
+            write_sample(out, draw_sample(pairs, a.sample, through=a.through), works)
+            print(f"\n{a.sample} doubtful pairs to mark -> {out} (column one_book: y or n)")
+    elif a.marks:
+        marks = {}
+        for path in a.marks:
+            marks.update(read_marked_pairs(path))
+        pair_doubt = [marks[(p.a, p.b)] for p in pairs
+                      if p.kind == "not-same" and p.same and (p.a, p.b) in marks]
+        print("\npair by pair: " + precision_from_marks(s, sum(pair_doubt), len(pair_doubt) - sum(pair_doubt)))
+    print(list_report(pairs, marks))
     print(f"{time.monotonic() - t0:,.0f} s")
     return 0
 

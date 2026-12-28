@@ -6,6 +6,7 @@ tests check how pairs are formed, sorted into kinds, decided, explained and
 counted, on records written by hand.
 """
 
+import csv
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,3 +206,102 @@ def test_a_chain_of_works_is_counted_apart():
     entity.decide(pairs, works, _cos({(1, 4): 0.63}), main)
     text = entity.chain_report(pairs, works, rows)
     assert "Left out: 1 pairs" in text and "records linked to 1, 2, 3+ works: 2, 1, 0" in text
+
+
+class TestTheHandMarkedSample:
+    def _pairs(self):
+        P = entity.Pair
+        pos = [P(i, i + 100, "editions", "rule") for i in range(60)]
+        doubt = [P(i, i + 200, "not-same", "text", 0.85) for i in range(40)]
+        apart = [P(i, i + 300, "not-same", None, 0.3) for i in range(40)]
+        return pos + doubt + apart
+
+    def test_only_doubtful_pairs_are_drawn_and_the_draw_repeats(self):
+        pairs = self._pairs()
+        s1 = entity.draw_sample(pairs, 10)
+        assert len(s1) == 10 and all(p.kind == "not-same" and p.same for p in s1)
+        assert s1 == entity.draw_sample(list(reversed(pairs)), 10)
+        assert len(entity.draw_sample(pairs, 500)) == 40
+
+    def test_written_marked_and_read_back(self, tmp_path):
+        pairs = self._pairs()
+        works = {i: SimpleNamespace(id=i, title=f"Книга {i}", authors=["Ana"], source_record_id=str(900 + i))
+                 for i in range(400)}
+        path = tmp_path / "sample.csv"
+        entity.write_sample(str(path), entity.draw_sample(pairs, 5), works)
+        assert path.read_bytes().startswith(b"\xef\xbb\xbf")          # Excel reads it as UTF-8
+        rows = list(csv.DictReader(path.open(encoding="utf-8-sig")))
+        assert list(rows[0]) == entity.SAMPLE_COLUMNS and rows[0]["title_a"].startswith("Книга")
+        assert rows[0]["opac_a"] == entity.OPAC + str(900 + int(rows[0]["work_a"]))
+        for row, mark in zip(rows, ["y", "Y", "n", "yes", ""]):
+            row["one_book"] = mark
+        with path.open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.DictWriter(fh, fieldnames=entity.SAMPLE_COLUMNS)
+            w.writeheader()
+            w.writerows(rows)
+        assert entity.read_marks(str(path)) == (3, 1, 1)
+
+    def test_precision_from_the_marks(self):
+        s = entity.summarise(self._pairs())          # 60 one book, 40 doubtful grouped
+        text = entity.precision_from_marks(s, 3, 1)
+        # (60 + 40 x 0.75) / 100 = 0.900
+        assert "precision 0.900" in text and "share 0.75" in text
+        lo, hi = entity.wilson(3, 4)
+        assert 0.30 < lo < 0.31 and 0.95 < hi < 0.96         # the Wilson interval of 3/4
+        assert entity.precision_from_marks(s, 0, 0) == "no pairs marked y or n"
+
+
+def test_marks_saved_with_semicolons_are_read(tmp_path):
+    path = tmp_path / "s.csv"
+    path.write_text("n;one_book;title_a\n1;y;Dune\n2;n;Emma\n3;;X\n", encoding="utf-8-sig")
+    assert entity.read_marks(str(path)) == (1, 1, 1)
+    path.write_text("a,b\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no one_book column"):
+        entity.read_marks(str(path))
+
+
+class TestAsAListGroupsThem:
+    def test_the_margin_and_joins_through_other_records(self):
+        works = {1: _w(1, "Xanadu", "Ann Lee"), 2: _w(2, "Yonder", "Ann Lee"),
+                 3: _w(3, "Zebra", "Ann Lee"),                       # 0.85 to 1, 0.83 to 2
+                 4: _w(4, "Dune", "Frank Herbert"), 5: _w(5, "Dune: Deluxe Edition", "Frank Herbert"),
+                 6: _w(6, "Duna", "Frank Herbert"),                  # 0.90 to 5, 0.70 to 4
+                 7: _w(7, "Dune", "Other Person")}
+        cos = _cos({(1, 2): 0.5, (1, 3): 0.85, (2, 3): 0.83, (4, 5): 0.8, (4, 6): 0.70,
+                    (5, 6): 0.90, (4, 7): 0.5, (5, 7): 0.5, (6, 7): 0.5})
+        P = entity.Pair
+        pairs = [P(1, 3, "not-same"), P(4, 6, "translations"), P(5, 6, "translations"),
+                 P(4, 7, "not-same")]
+        entity.decide(pairs, works, cos, main)
+        entity.list_decisions(pairs, works, cos, main)
+        assert pairs[0].same == "text" and pairs[0].in_list is False     # 0.85 - 0.83 < margin
+        assert pairs[1].same is None and pairs[1].in_list is True        # through "Dune: Deluxe"
+        assert pairs[2].same == "text" and pairs[2].in_list is True
+        assert pairs[3].same is None and pairs[3].in_list is False       # other author: rule only
+        listed = entity.as_listed(pairs)
+        assert [p.same for p in listed] == [None, "through", "text", None]
+
+    def test_the_list_report_with_marks(self):
+        P = entity.Pair
+        pairs = ([P(i, i + 100, "editions", "rule", in_list=True) for i in range(6)]
+                 + [P(10, 11, "not-same", "text", in_list=True), P(12, 13, "not-same", "text", in_list=False),
+                    P(14, 15, "not-same", None, in_list=True)])
+        marks = {(10, 11): True, (12, 13): False}
+        text = entity.list_report(pairs, marks)
+        assert "doubtful pairs joined pair by pair: 1; marked 1, 1 one book" in text
+        assert "joined only through other records: 1; none marked, counted at the other group's share 1.00" in text
+        assert "precision 1.000" in text                       # (6 + 2 x 1.0) / 8
+        # With the through pair marked two books, each group counts at its own share.
+        text = entity.list_report(pairs, {**marks, (14, 15): False})
+        assert "joined only through other records: 1; marked 1, 0 one book" in text
+        assert "precision 0.875" in text                       # (6 + 1 + 0) / 8
+        assert "marked pairs the list keeps apart: 1 (1 of them two books)" in text
+
+
+def test_a_through_sample_draws_only_pairs_joined_through_others():
+    P = entity.Pair
+    pairs = [P(1, 2, "not-same", "text", in_list=True), P(3, 4, "not-same", None, in_list=True),
+             P(5, 6, "not-same", None, in_list=False), P(7, 8, "editions", None, in_list=True),
+             P(9, 10, "not-same", None, in_list=True, chained=True)]
+    assert [(p.a, p.b) for p in entity.draw_sample(pairs, 10, through=True)] == [(3, 4)]
+    assert [(p.a, p.b) for p in entity.draw_sample(pairs, 10)] == [(1, 2)]

@@ -533,6 +533,18 @@ docker compose run --rm -T -v "$PWD/data/openlibrary:/data" api \
   --pairs /data/entity_pairs.csv
 ```
 
+The key misses many editions (no ISBN in common), so its precision is a
+lower bound. For a real figure, draw a sample of the pairs grouped though
+the key says two books (`--sample 100 --marks /data/entity_sample.csv`),
+mark each `y` or `n` in the `one_book` column, and run again with
+`--marks /data/entity_sample.csv` only: precision with a 95% (Wilson)
+interval, the pairs the key calls one book taken as one book. The score
+is given pair by pair and as each author's list groups the records (the
+margin rule, joins through other records); for the list, also mark a
+sample of the pairs it joins only through other records
+(`--sample 100 --through --marks /data/entity_sample_through.csv`) and
+pass both files (`--marks … --marks …`).
+
 ### Embedding on a GPU
 
 The embedding services encode on the CPU by default: a library's server

@@ -1055,6 +1055,25 @@ def _one_per_work(works, cosine=None, seen=(), counts=None):
     ``counts``: work id -> readers who rated it. Each book then shows,
     in its place and with its score, its edition most rated here among
     those found (``_best_editions`` looks further, for a page)."""
+    groups = _work_groups(works, cosine, seen)
+    out = []
+    for g in groups:
+        first = g["members"][0]
+        best = max(g["members"], key=lambda w: (counts or {}).get(w.id, 0))
+        if best is not first and (counts or {}).get(best.id, 0) > (counts or {}).get(first.id, 0):
+            best = copy.copy(best)
+            best.score = first.score
+        else:
+            best = first
+        out.append(best)
+    return out
+
+
+def _work_groups(works, cosine=None, seen=()):
+    """The books of ``_one_per_work``: ``works`` (best first) in groups,
+    one per work, each {"members": [records, first one first]}; the groups
+    of ``seen`` left out. Also used by bookrs.evaluation.entity to score
+    the grouping as a list makes it."""
     cosine = cosine or _catalogue_cosine()
     groups, by_author = [], {}              # group: {"members": [...], "shown": bool}
     by_title = {}                           # whole title -> groups holding it
@@ -1097,17 +1116,7 @@ def _one_per_work(works, cosine=None, seen=(), counts=None):
         by_author.setdefault(author, []).append(g)
         file(g, w)
         groups.append(g)
-    out = []
-    for g in groups:
-        first = g["members"][0]
-        best = max(g["members"], key=lambda w: (counts or {}).get(w.id, 0))
-        if best is not first and (counts or {}).get(best.id, 0) > (counts or {}).get(first.id, 0):
-            best = copy.copy(best)
-            best.score = first.score
-        else:
-            best = first
-        out.append(best)
-    return out
+    return groups
 
 
 def _edition_counts(conn, works) -> dict:
