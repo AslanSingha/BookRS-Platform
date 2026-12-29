@@ -34,9 +34,19 @@ Every method is then scored two ways:
   best of 2,000 would test whether a model can pin down a precise
   order, not whether it finds good books.)
 
-A "true taste" row ranks by the real utility. On truth it is 1.0 by
-construction; on held-out it shows the best any model could do at that
-noise level -- the ceiling noise puts on the real protocol.
+Two rows know what no model can:
+
+* **true taste** ranks by the real utility. On truth it is 1.0 by
+  construction. On held-out it is *not* a ceiling: readers choose by
+  taste and by popularity, so taste alone predicts poorly what they
+  happened to read. On the 2,000-book slice it sat above ALS; across
+  the full catalogue, where popularity varies far more, it falls well
+  below -- the held-out score rewards predicting what was read, not
+  what would be loved.
+* **how readers chose** ranks by the generator's own reading odds
+  (utility over temperature, plus popularity). It is the best possible
+  order for the held-out books, and so the true ceiling on held-out at
+  that noise level.
 
 These are generated readers. Their scores say whether the methods work
 when the answer is known; they are not a substitute for the scores on
@@ -238,7 +248,9 @@ def run_level(world: World, noise: float, args, s: Settings) -> dict:
         "ALS": lambda w: readers_f[w] @ works_f.T,
         "hybrid, alpha 0.1": lambda w: blend(0.1, content_scores(binary, n_train, world.vectors, w),
                                              readers_f[w] @ works_f.T),
-        "true taste (ceiling)": lambda w: utility(world, readers, w),
+        "true taste": lambda w: utility(world, readers, w),
+        "how readers chose (best on held-out)": lambda w: (
+            utility(world, readers, w) / s.temperature + s.popularity * world.log_pop),
     }
     rows = {name: (evaluate(f, train, test, sample), evaluate(f, train, best, sample))
             for name, f in methods.items()}
@@ -398,6 +410,12 @@ def main(argv=None) -> int:
     ap.add_argument("--regularization", type=float, default=0.1)
     ap.add_argument("--iterations", type=int, default=10)
     ap.add_argument("--seed", type=int, default=42)
+    # The generator's settings, for a sensitivity check: does the order of
+    # the methods hold when readers follow popularity or taste more or less?
+    ap.add_argument("--temperature", type=float, default=Settings.temperature,
+                    help="How strongly reading follows liking (lower: more).")
+    ap.add_argument("--popularity", type=float, default=Settings.popularity,
+                    help="How strongly reading follows popularity (0: not at all).")
     a = ap.parse_args(argv)
     if not a.full and not (a.books and a.biblios and a.genres):
         ap.error("--books, --biblios and --genres are needed unless --full is given")
@@ -405,7 +423,7 @@ def main(argv=None) -> int:
 
     import psycopg
 
-    s = Settings()
+    s = Settings(temperature=a.temperature, popularity=a.popularity)
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         if a.full:
             world, info = load_world_full(conn, a.source_id, s, a.seed)
@@ -422,6 +440,8 @@ def main(argv=None) -> int:
           f"the spread of stars. Real popularity Gini {info['real_gini']:.2f}.")
     print(f"Generated: {a.readers:,} readers; {a.scored:,} scored; {a.cold:,} kept out as new readers. "
           f"ALS k={a.factors}, lambda={a.regularization:g}, {a.iterations} iterations, c = 1 + 2r.")
+    print(f"Generator: temperature {s.temperature:g}, popularity {s.popularity:g}, "
+          f"style dimensions {s.style_dims}, genre concentration {s.genre_concentration:g}.")
 
     for noise in (float(x) for x in a.noise.split(",")):
         res = run_level(world, noise, a, s)

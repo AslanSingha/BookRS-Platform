@@ -112,7 +112,11 @@ def test_a_whole_level_runs_and_als_beats_popularity_against_truth():
     held, truth = res["rows"]["ALS"]
     pop_truth = res["rows"]["most-read books"][1]
     assert truth.p10 > 3 * pop_truth.p10
-    assert res["rows"]["true taste (ceiling)"][1].p10 == 1.0
+    assert res["rows"]["true taste"][1].p10 == 1.0
+    # How readers chose is the best order for what they read: on held-out it
+    # is at least as good as ALS, which only learns it.
+    best_held = res["rows"]["how readers chose (best on held-out)"][0]
+    assert best_held.p10 >= held.p10
     assert set(res["new"]) == {"most-read books", "content only",
                                "folding-in, as in the thesis", "folding-in, full"}
 
