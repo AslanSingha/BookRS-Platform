@@ -909,10 +909,32 @@ def _first_author(work) -> str:
     return _name_key(work.authors[0] if work.authors else "")
 
 
+# A series as libraries record it (MARC 490 $a, then $v, read into
+# works.series): the name, then its number in any of the ways seen in the
+# catalogue on 29 Dec ("Les cròniques dels Kane #1", "Дневниците на един
+# бот убиец 1", "جرائم المحقق بيتر هونكلر ؛, 1", "Emancipace a kritika,
+# svazek 6", "Name ; 3"). A name with no number at its end is no number.
+_RECORDED_SERIES = re.compile(
+    r"^(?P<name>.*?\S)[\s,;:؛·#\-\u2013\u2014]*"
+    r"(?:(?:#|no\.?|nr\.?|n[ºo°]|vol\.?|volume|tome|tomo|band|bd\.|book|libro|livro|svazek|deel|"
+    r"del|cilt|kötet|t\.)\s*)?(?P<num>\d+(?:\.\d+)?)\s*$", re.IGNORECASE)
+
+
 def _series(work) -> tuple[str, str] | None:
+    """(series name, number): from the title's "(Name, #3)", else from the
+    series the library recorded (490)."""
     m = _SERIES.search(work.title or "")
-    return (_norm(m.group(1)),
-            re.sub(r"\s", "", m.group(2)).replace("\u2013", "-")) if m else None
+    if m:
+        return (_norm(m.group(1)),
+                re.sub(r"\s", "", m.group(2)).replace("\u2013", "-"))
+    recorded = _RECORDED_SERIES.match((getattr(work, "series", "") or "").strip())
+    # A name needs a letter ("1984" is no series 1, number 984), and four
+    # figures are a year ("..., 2023"), not a volume.
+    if (recorded and any(c.isalpha() for c in recorded.group("name"))
+            and len(recorded.group("num").split(".")[0]) < 4):
+        number = recorded.group("num").lstrip("0") or "0"
+        return (_norm(recorded.group("name")), number)
+    return None
 
 
 def _base_title(work) -> str:

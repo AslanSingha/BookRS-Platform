@@ -63,6 +63,10 @@ class DbWork:
     publication_year: int | None
     modified: object
     items: list[dict] = field(default_factory=list)
+    # The series as recorded (490/440 $a, then $v). Not in content_hash:
+    # it is not part of the text that is embedded, so a series alone
+    # changing must not re-embed a record (store_page writes it apart).
+    series: str = ""
 
     def content_hash(self) -> str:
         """Over the bibliographic fields only, excluding holdings.
@@ -99,7 +103,8 @@ _WORK_COLUMNS = """
            b.title, b.subtitle, b.author,
            b.abstract, b.notes,
            b.copyrightdate, b.timestamp,
-           bi.isbn, bi.publicationyear, bi.publishercode
+           bi.isbn, bi.publicationyear, bi.publishercode,
+           b.seriestitle, bi.volume
     FROM biblio b
     LEFT JOIN biblioitems bi ON bi.biblionumber = b.biblionumber
     WHERE b.opac_suppressed = 0
@@ -205,8 +210,21 @@ def _to_works(rows) -> dict[str, DbWork]:
             publisher=(r[10] or "").strip()[:255],
             publication_year=year_i,
             modified=r[7],
+            series=_series(r[11] if len(r) > 11 else None, r[12] if len(r) > 12 else None),
         )
     return works
+
+
+def _series(title, volume) -> str:
+    """biblio.seriestitle and biblioitems.volume as one value: "Name",
+    "Name ; 3" when the volume is apart. Koha joins repeated 490s with
+    " | "; the first is kept, as the first series statement is the
+    main one."""
+    name = (title or "").split(" | ")[0].strip()
+    vol = (volume or "").split(" | ")[0].strip()
+    if vol and vol not in name:
+        return f"{name} ; {vol}" if name else vol
+    return name
 
 
 def _attach_items(works: dict[str, DbWork], rows) -> None:
@@ -312,9 +330,9 @@ def koha_clock(conn):
 def held(conn, source_id: int) -> dict[str, tuple]:
     """What is already stored for this source: record -> (id, hashes)."""
     rows = conn.execute(
-        "SELECT source_record_id, id, content_hash, items_hash "
+        "SELECT source_record_id, id, content_hash, items_hash, series "
         "FROM works WHERE source_id = %s", (source_id,)).fetchall()
-    return {r[0]: (r[1], r[2], r[3]) for r in rows}
+    return {r[0]: (r[1], r[2], r[3], r[4]) for r in rows}
 
 
 def new_stats() -> dict:
@@ -341,8 +359,16 @@ def store_page(conn, source_id: int, works: list[DbWork], seen: dict,
             ch, ih = w.content_hash(), w.items_hash()
             existing = seen.get(w.biblionumber)
             if existing and existing[1] == ch and existing[2] == ih:
-                stats["unchanged"] += 1
-                unchanged.append(existing[0])
+                if existing[3] == w.series:
+                    stats["unchanged"] += 1
+                    unchanged.append(existing[0])
+                    continue
+                # Only the series changed (or was read for the first
+                # time): written alone, so nothing is re-embedded.
+                cur.execute("UPDATE works SET series = %s, last_seen = now(), "
+                            "deleted_at = NULL WHERE id = %s", (w.series, existing[0]))
+                stats["updated"] += 1
+                seen[w.biblionumber] = (existing[0], ch, ih, w.series)
                 continue
 
             cur.execute(
@@ -350,9 +376,9 @@ def store_page(conn, source_id: int, works: list[DbWork], seen: dict,
                 INSERT INTO works (source_id, source_record_id, title, authors,
                                    summary, contents, isbns, publisher,
                                    publication_year, content_hash, items_hash,
-                                   provenance)
+                                   provenance, series)
                 VALUES (%s, %s, %s, %s, %s, %s, %s::varchar(13)[], %s, %s, %s, %s,
-                        %s::jsonb)
+                        %s::jsonb, %s)
                 ON CONFLICT (source_id, source_record_id) DO UPDATE SET
                     title = EXCLUDED.title, authors = EXCLUDED.authors,
                     summary = EXCLUDED.summary, contents = EXCLUDED.contents,
@@ -360,18 +386,18 @@ def store_page(conn, source_id: int, works: list[DbWork], seen: dict,
                     publication_year = EXCLUDED.publication_year,
                     content_hash = EXCLUDED.content_hash,
                     items_hash = EXCLUDED.items_hash,
-                    provenance = EXCLUDED.provenance,
+                    provenance = EXCLUDED.provenance, series = EXCLUDED.series,
                     last_seen = now(), deleted_at = NULL
                 RETURNING id
                 """,
                 (source_id, w.biblionumber, w.title, w.authors, w.summary,
                  w.contents, w.isbns, w.publisher, w.publication_year, ch, ih,
                  '{"channel": "koha-db", "subjects": "not available: Koha '
-                 'stores them in MARC only"}'),
+                 'stores them in MARC only"}', w.series),
             )
             work_id = cur.fetchone()[0]
             stats["new" if existing is None else "updated"] += 1
-            seen[w.biblionumber] = (work_id, ch, ih)
+            seen[w.biblionumber] = (work_id, ch, ih, w.series)
 
             cur.execute("DELETE FROM items WHERE work_id = %s", (work_id,))
             if w.items:

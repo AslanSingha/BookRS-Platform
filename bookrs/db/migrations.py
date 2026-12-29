@@ -278,6 +278,19 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ON work_factors (n_patrons DESC, work_id)",
         ),
     ),
+    Migration(
+        version=12,
+        description="works.series from Koha's biblio.seriestitle (MARC 490/440)",
+        statements=(
+            # A library records a series in 490 $a $v, which Koha copies
+            # to biblio.seriestitle and biblioitems.volume. The same-book
+            # rules read a series number from the title only when the
+            # title carries one ("(Name, #3)", the Goodreads form); real
+            # records carry it here. Kept as the library wrote it, name
+            # and number together ("Les cròniques dels Kane #1").
+            "ALTER TABLE works ADD COLUMN IF NOT EXISTS series TEXT NOT NULL DEFAULT ''",
+        ),
+    ),
 )
 
 _LEDGER = """

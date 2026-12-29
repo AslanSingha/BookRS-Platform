@@ -87,6 +87,10 @@ CREATE TABLE works (
     -- romanisation depends on the cataloguing agency rather than on
     -- the field number.
     title_alternate  TEXT         NOT NULL DEFAULT '',
+    -- The series as the library recorded it (MARC 490/440 $a, then $v),
+    -- read from Koha's biblio.seriestitle and biblioitems.volume
+    -- (migration 12).
+    series           TEXT         NOT NULL DEFAULT '',
     publisher        VARCHAR(255)          DEFAULT '',   -- measured max 199
     publication_year SMALLINT,
 

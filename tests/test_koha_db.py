@@ -54,7 +54,7 @@ class _Koha:
     def _work(self, bib):
         b = self.biblio[bib]
         return (bib, b["title"], "", b["author"], b["abstract"], "", "2001", b["at"],
-                b["isbn"], 2001, "Publisher")
+                b["isbn"], 2001, "Publisher", b.get("series"), b.get("volume"))
 
     def _item(self, it):
         return (it["bib"], it["barcode"], "CPL", "CPL", "GEN", "823 X", "BK", it["onloan"],
@@ -424,3 +424,34 @@ class TestSessionTimeZone:
         assert direct.KOHA_SESSION_UTC == "SET time_zone = '+00:00'"
         assert "init_command=KOHA_SESSION_UTC" in inspect.getsource(direct.main)
         assert "init_command=KOHA_SESSION_UTC" in inspect.getsource(koha_db.main)
+
+
+class TestSeries:
+    """MARC 490 as Koha keeps it: biblio.seriestitle, biblioitems.volume."""
+
+    def test_the_series_is_stored_and_a_series_alone_does_not_re_embed(self, conn):
+        sid, k = _source(conn), _Koha()
+        k.add(1, "All Systems Red")
+        k.add(2, "Artificial Condition")
+        stats = _read_all(conn, sid, k)
+        assert stats["new"] == 2
+        hashes = dict(conn.execute("SELECT source_record_id, content_hash FROM works "
+                                   "WHERE source_id = %s", (sid,)).fetchall())
+        # The library records the series afterwards: only it changes.
+        k.biblio[1].update(series="The Murderbot Diaries", volume="1", at=k.now - MIN)
+        k.biblio[2].update(series="The Murderbot Diaries #2", at=k.now - MIN)
+        stats = _read_all(conn, sid, k)
+        assert stats["updated"] == 2 and stats["new"] == 0
+        rows = dict(conn.execute("SELECT source_record_id, series FROM works WHERE source_id = %s",
+                                 (sid,)).fetchall())
+        assert rows == {"1": "The Murderbot Diaries ; 1", "2": "The Murderbot Diaries #2"}
+        assert dict(conn.execute("SELECT source_record_id, content_hash FROM works "
+                                 "WHERE source_id = %s", (sid,)).fetchall()) == hashes
+        # Read again, nothing changed.
+        assert _read_all(conn, sid, k)["unchanged"] == 2
+
+    def test_one_value_from_title_and_volume(self):
+        assert koha_db._series("Name", "3") == "Name ; 3"
+        assert koha_db._series("Name 3", "3") == "Name 3"
+        assert koha_db._series("First | Second", None) == "First"
+        assert koha_db._series(None, None) == ""

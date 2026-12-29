@@ -378,6 +378,31 @@ class TestSameWork:
         # Number words count only after a part word.
         assert _same_work(self._w("One of Us Is Lying", "K. M."), self._w("En av oss lyver", "K. M."), 0.85)
 
+    def test_a_series_the_library_recorded(self):
+        # Koha's biblio.seriestitle (MARC 490), as seen 29 Dec.
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _same_work, _series
+
+        def w(title, series=""):
+            return W(title=title, authors=["Martha Wells"], series=series)
+        assert _series(w("X", "Дневниците на един бот убиец 1")) == ("дневниците на един бот убиец", "1")
+        assert _series(w("X", "Les cròniques dels Kane #1")) == ("croniques dels kane", "1")
+        assert _series(w("X", "جرائم المحقق بيتر هونكلر ؛, 1")) == ("جرائم المحقق بيتر هونكلر", "1")
+        assert _series(w("X", "Emancipace a kritika, svazek 6")) == ("emancipace a kritika", "6")
+        assert _series(w("X", "Harry Potter ; 3")) == ("harry potter", "3")
+        for no_number in ("Blackwater", "Guizhou gu jin dai ming ren ri ji cong kan -- di 2 ji",
+                          "1984", "Biblioteca şi bibliotecarii, 2023", ""):
+            assert _series(w("X", no_number)) is None, no_number
+        # The title's own "(Name, #N)" comes first.
+        assert _series(w("All Systems Red (The Murderbot Diaries, #1)", "Other ; 9")) == \
+            ("murderbot diaries", "1")
+        # Two volumes of one recorded series are two books, whatever their text.
+        assert not _same_work(w("Повреда във всички системи", "Дневниците на един бот убиец 1"),
+                              w("Изкуствено състояние", "Дневниците на един бот убиец 2"), 0.95)
+        # The same number in one recorded series: one book if the texts agree.
+        assert _same_work(w("Повреда във всички системи", "Дневниците на един бот убиец 1"),
+                          w("Повреда във всички системи : роман", "Дневниците на един бот убиец 1"))
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")

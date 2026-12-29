@@ -73,6 +73,9 @@ class WorkSummary:
     source_name: str = ""
     copies_available: int = 0
     score: float | None = None
+    # The series as the library recorded it (MARC 490), for the same-book
+    # rules (main._series); not returned by the API.
+    series: str = ""
 
     # Which signals produced this result. "these two works share
     # readers" and "these two works are about the same thing" are
@@ -112,7 +115,8 @@ _SELECT = """
            -- present settle it regardless of what the flag says.
            (coalesce(s.last_had_items, true) OR count(i.id) > 0) AS has_holdings,
            s.id                                                AS source_id,
-           s.name                                              AS source_name
+           s.name                                              AS source_name,
+           w.series
     FROM works w
     LEFT JOIN items i ON i.work_id = w.id
     JOIN sources s ON s.id = w.source_id
@@ -129,7 +133,7 @@ def _row_to_summary(row, score: float | None = None) -> WorkSummary:
         subjects=row[7] or [], isbns=row[8] or [],
         copies_total=row[9], copies_available=row[10],
         has_holdings=row[11], source_id=row[12], source_name=row[13],
-        score=score,
+        score=score, series=(row[14] or "") if len(row) > 14 else "",
     )
 
 
