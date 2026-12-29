@@ -102,8 +102,8 @@ class Settings:
     rating_noise: float = 0.5          # stars follow liking, not exactly
 
 
-def make_readers(m: int, s: Settings, rng) -> Readers:
-    taste = rng.dirichlet(np.full(len(GENRES), s.genre_concentration), size=m)
+def make_readers(m: int, s: Settings, rng, n_genres: int = len(GENRES)) -> Readers:
+    taste = rng.dirichlet(np.full(n_genres, s.genre_concentration), size=m)
     style = rng.normal(size=(m, s.style_dims))
     style /= np.linalg.norm(style, axis=1, keepdims=True)
     return Readers(taste.astype(np.float32), style.astype(np.float32))
@@ -120,9 +120,14 @@ def utility(world: World, readers: Readers, rows: np.ndarray) -> np.ndarray:
 
 
 def generate(world: World, readers: Readers, noise: float, s: Settings, rng,
-             chunk: int = 2000):
-    """Reads and stars for every reader. Returns (u, i, r) arrays."""
+             chunk: int | None = None):
+    """Reads and stars for every reader. Returns (u, i, r) arrays.
+
+    ``chunk``: readers generated at once, by default 2,000 on the slice
+    and fewer on a larger catalogue, so a chunk's scores stay near 4
+    million cells."""
     m, n = len(readers.taste), len(world.genre)
+    chunk = chunk or max(16, min(2000, 4_000_000 // max(n, 1)))
     counts = np.minimum(rng.choice(world.activity, size=m), n // 2)
     star_values = np.arange(1, 6)
     share = np.asarray(world.stars, dtype=np.float64)
@@ -135,13 +140,15 @@ def generate(world: World, readers: Readers, noise: float, s: Settings, rng,
         logits = u / s.temperature + s.popularity * world.log_pop
         # Gumbel top-k: a sample without replacement, weighted by exp(logits)
         keys = logits + rng.gumbel(size=logits.shape)
-        order = np.argsort(-keys, axis=1)
+        order = first_by_key(keys, int(counts[rows].max()))
         for j, row in enumerate(rows):
             k = int(counts[row])
             n_random = int(round(noise * k))
             chosen = order[j, :k - n_random]
             if n_random:
-                pool = np.setdiff1d(np.arange(n), chosen, assume_unique=False)
+                free = np.ones(n, dtype=bool)
+                free[chosen] = False
+                pool = np.flatnonzero(free)
                 chosen = np.concatenate([chosen, rng.choice(pool, size=n_random, replace=False)])
             # Stars: rank the read books by liking (plus noise), then cut
             # at the real star shares, so the spread matches the library.
@@ -158,6 +165,18 @@ def generate(world: World, readers: Readers, noise: float, s: Settings, rng,
     return u[order], i[order], r[order]
 
 
+def first_by_key(keys: np.ndarray, deep: int) -> np.ndarray:
+    """Each row's ``deep`` highest keys, highest first: the same as the
+    first ``deep`` columns of a full sort, at a fraction of the cost on a
+    large catalogue."""
+    n = keys.shape[1]
+    if deep >= n:
+        return np.argsort(-keys, axis=1)
+    part = np.argpartition(-keys, deep - 1, axis=1)[:, :deep]
+    inner = np.argsort(-np.take_along_axis(keys, part, axis=1), axis=1)
+    return np.take_along_axis(part, inner, axis=1)
+
+
 LOVE = 0.05
 
 
@@ -165,10 +184,16 @@ def truth(world: World, readers: Readers, rows: np.ndarray, seen: csr_matrix,
           share: float = LOVE) -> csr_matrix:
     """The books each reader would love -- their top ``share`` of the
     catalogue by true taste -- among those not in training."""
-    k = max(10, int(round(share * world.genre.shape[0])))
-    u = utility(world, readers, rows)
-    u[seen[rows].toarray() > 0] = -np.inf
-    top = np.argpartition(-u, k - 1, axis=1)[:, :k]
+    n = world.genre.shape[0]
+    k = max(10, int(round(share * n)))
+    step = max(16, 4_000_000 // max(n, 1))
+    tops = []
+    for at in range(0, len(rows), step):
+        part = rows[at:at + step]
+        u = utility(world, readers, part)
+        u[seen[part].toarray() > 0] = -np.inf
+        tops.append(np.argpartition(-u, k - 1, axis=1)[:, :k])
+    top = np.concatenate(tops) if tops else np.zeros((0, k), dtype=np.int64)
     r = np.repeat(rows, k)
     return csr_matrix((np.ones(len(r), dtype=np.int8), (r, top.ravel())),
                       shape=seen.shape)
@@ -185,7 +210,7 @@ def run_level(world: World, noise: float, args, s: Settings) -> dict:
     from bookrs.evaluation.thesis import CONFIDENCE
 
     rng = np.random.default_rng(args.seed)
-    readers = make_readers(args.readers, s, rng)
+    readers = make_readers(args.readers, s, rng, world.genre.shape[1])
     t0 = time.monotonic()
     u, i, r = generate(world, readers, noise, s, rng)
     m, n = args.readers, len(world.genre)
@@ -312,6 +337,39 @@ def load_world(conn, source_id: int, books_path: str, biblios_path: str, genres_
     return world, info
 
 
+def load_world_full(conn, source_id: int, s: Settings, seed: int) -> tuple[World, dict]:
+    """The world on everything the library holds: every book rated by the
+    readers with ten or more ratings, its genre the library's own
+    collection (Koha's items.ccode, the thesis's 11 genres, one per book),
+    and popularity, ratings per reader and stars copied from those same
+    real readers. Books with no vector or no genre are left out."""
+    from bookrs.evaluation.revised import load_genres
+    from bookrs.evaluation.thesis import load, load_embeddings, restrict
+
+    real = restrict(load(conn, source_id, None), 10)
+    vectors, n_vec, model = load_embeddings(conn, source_id, real.works)
+    genre, names = load_genres(conn, real.works)
+    has_vector = np.abs(vectors).sum(axis=1) > 0
+    keep = (genre >= 0) & has_vector
+    by_work = np.bincount(real.i, minlength=len(real.works)).astype(np.float64)
+    pop = np.maximum(by_work[keep], 1)
+    one_hot = np.zeros((int(keep.sum()), len(names)), dtype=np.float32)
+    one_hot[np.arange(len(one_hot)), genre[keep]] = 1.0
+    activity = np.bincount(real.u, minlength=len(real.patrons)).astype(np.int64)
+    stars = np.bincount(real.r, minlength=6)[1:6].astype(np.float64)
+
+    rng = np.random.default_rng(seed + 7)
+    style = rng.normal(size=(len(one_hot), s.style_dims)) / np.sqrt(s.style_dims)
+    log_pop = np.log(pop)
+    world = World(one_hot, style.astype(np.float32),
+                  (log_pop - log_pop.mean()).astype(np.float32),
+                  vectors[keep].astype(np.float32), activity, stars / stars.sum())
+    info = {"works": int(keep.sum()), "with_vectors": int(has_vector[keep].sum()), "model": model,
+            "real_gini": gini(pop), "activity_median": int(np.median(activity)),
+            "genres": len(names)}
+    return world, info
+
+
 def table(title, rows, scores_of):
     head = f"{'':34}{'P@10':>8}{'R@10':>8}{'MRR':>8}{'HR@10':>8}{'NDCG@10':>9}"
     out = ["", title, head]
@@ -326,9 +384,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="bookrs.evaluation.synthetic", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source-id", type=int, required=True)
-    ap.add_argument("--books", required=True)
-    ap.add_argument("--biblios", required=True)
-    ap.add_argument("--genres", required=True, help="goodreads_book_genres_initial.json.gz")
+    ap.add_argument("--full", action="store_true",
+                    help="Every book the readers rated, with the library's own genres "
+                         "(items.ccode), instead of the slice with Goodreads genres.")
+    ap.add_argument("--books", help="books.jsonl (the slice)")
+    ap.add_argument("--biblios", help="koha_biblios.tsv (the slice)")
+    ap.add_argument("--genres", help="goodreads_book_genres_initial.json.gz (the slice)")
     ap.add_argument("--readers", type=int, default=50_000)
     ap.add_argument("--scored", type=int, default=5_000)
     ap.add_argument("--cold", type=int, default=2_000)
@@ -338,15 +399,25 @@ def main(argv=None) -> int:
     ap.add_argument("--iterations", type=int, default=10)
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args(argv)
+    if not a.full and not (a.books and a.biblios and a.genres):
+        ap.error("--books, --biblios and --genres are needed unless --full is given")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
     import psycopg
 
     s = Settings()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        world, info = load_world(conn, a.source_id, a.books, a.biblios, a.genres, s, a.seed)
-    print(f"\nBooks: {info['works']:,} real books with Goodreads genres "
-          f"({info['with_vectors']:,} with description vectors, {info['model']}).")
+        if a.full:
+            world, info = load_world_full(conn, a.source_id, s, a.seed)
+        else:
+            world, info = load_world(conn, a.source_id, a.books, a.biblios, a.genres, s, a.seed)
+    if a.full:
+        print(f"\nBooks: {info['works']:,} real books, everything the readers rated, with the "
+              f"library's {info['genres']} genres ({info['with_vectors']:,} with description "
+              f"vectors, {info['model']}).")
+    else:
+        print(f"\nBooks: {info['works']:,} real books with Goodreads genres "
+              f"({info['with_vectors']:,} with description vectors, {info['model']}).")
     print(f"Copied from the real library: ratings per reader (median {info['activity_median']}), "
           f"the spread of stars. Real popularity Gini {info['real_gini']:.2f}.")
     print(f"Generated: {a.readers:,} readers; {a.scored:,} scored; {a.cold:,} kept out as new readers. "

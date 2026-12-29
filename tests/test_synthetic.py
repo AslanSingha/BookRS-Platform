@@ -115,3 +115,38 @@ def test_a_whole_level_runs_and_als_beats_popularity_against_truth():
     assert res["rows"]["true taste (ceiling)"][1].p10 == 1.0
     assert set(res["new"]) == {"most-read books", "content only",
                                "folding-in, as in the thesis", "folding-in, full"}
+
+
+def test_the_first_books_by_key_match_a_full_sort():
+    # The full catalogue reads only each reader's first books; they must
+    # be the books, and the order, that the slice's full sort gives.
+    rng = np.random.default_rng(5)
+    keys = rng.gumbel(size=(30, 5000)).astype(np.float64)
+    full = np.argsort(-keys, axis=1)
+    for deep in (1, 7, 60, 4999, 5000, 9000):
+        got = S.first_by_key(keys, deep)
+        assert np.array_equal(got[:, :min(deep, 5000)], full[:, :min(deep, 5000)]), deep
+
+
+def test_the_truth_set_is_the_same_in_chunks():
+    w, s = world(n=400)
+    rng = np.random.default_rng(6)
+    readers = S.make_readers(200, s, rng)
+    u, i, r = S.generate(w, readers, 0.0, s, rng)
+    seen = csr_matrix((np.ones(len(u)), (u, i)), shape=(200, 400))
+    rows = np.arange(200)
+    whole = S.truth(w, readers, rows, seen)
+    util = S.utility(w, readers, rows)
+    util[seen.toarray() > 0] = -np.inf
+    k = max(10, int(round(S.LOVE * 400)))
+    for row in (0, 57, 199):
+        best = set(np.argsort(-util[row])[:k].tolist())
+        assert set(whole[row].indices.tolist()) == best
+
+
+def test_readers_follow_the_worlds_genres():
+    # The full catalogue has the library's 11 genres, not Goodreads's 10.
+    s = S.Settings()
+    readers = S.make_readers(50, s, np.random.default_rng(7), n_genres=11)
+    assert readers.taste.shape == (50, 11)
+    assert np.allclose(readers.taste.sum(axis=1), 1.0, atol=1e-5)
