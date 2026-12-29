@@ -428,3 +428,19 @@ CREATE TABLE job_runs (
 );
 
 CREATE INDEX job_runs_job_idx ON job_runs (job, source_id, started_at DESC);
+
+-- ---------------------------------------------------------------------
+-- highly_rated: "Highly rated in this library", the thesis's Trending
+-- section (bookrs/recommend/highly_rated.py, migration 13). The best 200
+-- books by mean rating x log(1 + ratings), 1,000 ratings or more, one
+-- per author; rebuilt at each refit from the library's ratings.
+-- ---------------------------------------------------------------------
+CREATE TABLE highly_rated (
+    source_id   INTEGER     NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    work_id     BIGINT      NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    mean_rating REAL        NOT NULL,
+    n_ratings   INTEGER     NOT NULL,
+    score       REAL        NOT NULL,
+    built_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, work_id)
+);

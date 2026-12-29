@@ -421,6 +421,49 @@ def popular_works(
             "results": [{k: v for k, v in _summary(w).items() if k != "score"} for w in page]}
 
 
+@app.get("/works/highly-rated")
+def highly_rated_works(
+    source_id: int = Query(..., ge=1),
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, lt=LIST_MAX),
+) -> dict:
+    """Highly rated in this library: the thesis's "Trending" section
+    (``bookrs.recommend.highly_rated``). The best 200 books by mean
+    rating x log(1 + ratings), one per author, of which a different 100
+    are shown every ten minutes, best first. The same for everyone in a
+    window; public, like /works/popular.
+    """
+    from bookrs.recommend import highly_rated as hr
+
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT h.work_id, h.mean_rating, h.n_ratings, h.score FROM highly_rated h "
+            "JOIN works w ON w.id = h.work_id "
+            "WHERE h.source_id = %s AND w.deleted_at IS NULL", (source_id,)).fetchall()
+        if not rows:
+            raise HTTPException(
+                status_code=503,
+                detail="No highly rated books for this library yet: they are built at the refit.")
+        pool_ = sorted((hr.Entry(int(a), float(b), int(c), float(d)) for a, b, c, d in rows),
+                       key=lambda e: (-e.score, e.work_id))
+        shown = hr.rotation(pool_, hr.window_of(time.time()))
+        by_id = {w.id: w for w in _summaries(conn, [e.work_id for e in shown])}
+        books = [by_id[e.work_id] for e in shown if e.work_id in by_id]
+        page, more = _page(books, offset, limit)
+        stats = {e.work_id: e for e in shown}
+        # The rating shown is the pooled record's; a book shown as another
+        # of its editions keeps its place (``_best_editions``).
+        rated = [stats[w.id] for w in page]
+        page = _best_editions(conn, page)
+    out = []
+    for w, e in zip(page, rated):
+        item = {k: v for k, v in _summary(w).items() if k != "score"}
+        item["mean_rating"] = round(e.mean_rating, 2)
+        item["n_ratings"] = e.n_ratings
+        out.append(item)
+    return {"offset": offset, "has_more": more, "window_seconds": hr.WINDOW, "results": out}
+
+
 # --------------------------------------------------------------------
 # Genres: the library's own, from Koha's collection code (items.ccode),
 # where the UCSD fixture put each book's Goodreads genre. One genre per

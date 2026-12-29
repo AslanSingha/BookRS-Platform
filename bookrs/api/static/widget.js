@@ -421,6 +421,31 @@
     return request(path);
   }
 
+  /* Highly rated in this library: the thesis's "Trending" section, named
+   * for what it measures (mean rating x log of how many rated it; nothing
+   * about time). The same for everyone; a different selection every ten
+   * minutes. */
+  function highlyRated(limit, offset) {
+    var path = "/works/highly-rated?limit=" + limit;
+    if (SOURCE_ID) { path += "&source_id=" + encodeURIComponent(SOURCE_ID); }
+    if (offset) { path += "&offset=" + offset; }
+    return request(path);
+  }
+
+  function highlyRatedView(limit) {
+    function page(data) {
+      return { results: (data && data.results) || [], has_more: !!(data && data.has_more) };
+    }
+    return highlyRated(limit).then(function (data) {
+      if (!data || !data.results || !data.results.length) { return null; }
+      return { personal: false, reason: null, heading: "Highly rated in this library",
+               note: "Books rated highly by many readers here, one per author. "
+                   + "A different selection every ten minutes.",
+               results: data.results, has_more: !!data.has_more,
+               next: function (offset) { return highlyRated(limit, offset).then(page); } };
+    }, function () { return null; });
+  }
+
   /* Said plainly, and only what is true: how many of the patron's own
    * ratings the list stands on. */
   function personalNote(data) {
@@ -876,6 +901,16 @@
           });
         });
       }
+      /* For everyone, before the genres: highly rated in this library. */
+      rows = rows.then(function () {
+        return highlyRatedView(LIMIT).then(function (ratedView) {
+          if (!ratedView) { return; }
+          var row = listPanel(ratedView);
+          row.className += " bookrs-highly-rated";
+          place(row);
+          if (ratedView.has_more) { showMore(row, ratedView); }
+        });
+      });
       return rows.then(genres);
     }).catch(function () { /* the homepage works without us */ });
   }

@@ -112,6 +112,9 @@ def factorise(conn: psycopg.Connection, params: ALSParams | None = None,
                     copy.write_row((source_id, refs[patron],
                                     unit[row].astype("<f4").tobytes(), int(per_reader[row])))
             log.info("stored %d readers' vectors", len(rows))
+        if signal == "ratings" and source_id is not None:
+            from bookrs.recommend.highly_rated import store
+            store(cur, source_id, w, r)
     conn.commit()
 
     log.info("stored %d work factors in %.1fs", len(payload), stats.seconds)

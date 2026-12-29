@@ -291,6 +291,24 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE works ADD COLUMN IF NOT EXISTS series TEXT NOT NULL DEFAULT ''",
         ),
     ),
+    Migration(
+        version=13,
+        description="highly_rated: the thesis's Trending pool, built at each refit",
+        statements=(
+            # The best 200 books by mean rating x log(1 + ratings), one per
+            # author (bookrs/recommend/highly_rated.py). Stored so that a
+            # homepage reads 200 rows, not millions of ratings.
+            """CREATE TABLE IF NOT EXISTS highly_rated (
+                source_id   INTEGER     NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                work_id     BIGINT      NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+                mean_rating REAL        NOT NULL,
+                n_ratings   INTEGER     NOT NULL,
+                score       REAL        NOT NULL,
+                built_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (source_id, work_id)
+            )""",
+        ),
+    ),
 )
 
 _LEDGER = """
