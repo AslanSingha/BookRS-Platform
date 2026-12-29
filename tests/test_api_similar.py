@@ -403,6 +403,47 @@ class TestSameWork:
         assert _same_work(w("Повреда във всички системи", "Дневниците на един бот убиец 1"),
                           w("Повреда във всички системи : роман", "Дневниците на един бот убиец 1"))
 
+    def test_a_sellers_listing_is_cut_before_titles_are_compared(self):
+        # Seen 29 Dec on the demonstration patron's homepage.
+        from types import SimpleNamespace as W
+        from bookrs.api.main import _same_work, _title, _volume_numbers
+
+        def w(t, author="James McCreet"):
+            return W(title=t, authors=[author])
+        listing = w("TheIncendiary's Trail by McCreet, James ( Author ) ON Jan-01-2010, Paperback")
+        assert _title(listing) == "The Incendiary's Trail"
+        assert _same_work(listing, w("The Incendiary's Trail"))
+        # The date in the listing is no volume number.
+        assert _volume_numbers(listing) == frozenset()
+        for raw, cut in [("Wolf Hall [Paperback]", "Wolf Hall"),
+                         ("Wolf Hall (Paperback)", "Wolf Hall"),
+                         ("Wolf Hall, Hardcover", "Wolf Hall"),
+                         ("Wolf Hall [Aug 12, 2010]", "Wolf Hall"),
+                         ("Wolf Hall [Paperback] [2010]", "Wolf Hall"),
+                         ("Wolf Hall by Mantel, Hilary (Author) Paperback", "Wolf Hall"),
+                         ("TheWolf Hall [Paperback]", "The Wolf Hall"),
+                         ("AStudy in Scarlet - Kindle Edition", "A Study in Scarlet"),
+                         ("Elmer Board Book", "Elmer"),
+                         ("The Time Machine: Audio CD", "The Time Machine"),
+                         ("Conversations with God An Uncommon Dialogue by Walsch, Neale Donald "
+                          "ON Feb-06-1997, Paperback", "Conversations with God An Uncommon Dialogue")]:
+            assert _title(w(raw)) == cut, raw
+        # Titles that only look like listings stay whole.
+        for title in ("Theodore Boone: Kid Lawyer", "Anne of Green Gables", "Stand by Me",
+                      "The Hardcover Book of Poems", "Death by Chocolate (Savannah Reid, #4)",
+                      "TheMathBook", "Paperback", "1984", "Written by Herself (Author's Cut)",
+                      # Seen 29 Dec: titles that end in a format word, or hold one.
+                      "Breathless Homicidal Slime Mutants: The Art of the Paperback",
+                      "Outsmart Your Cancer: Alternative Non-Toxic Treatments That Work, with Audio CD",
+                      "Curious George Tool Time (CGTV Board Book)",
+                      "The Midnight Charter (Agora Trilogy (Hardcover",
+                      # Punctuation alone is no listing (and is ignored when compared).
+                      "Santa;", "Dear Corporation,", "Every Time We Kiss -"):
+            assert _title(w(title)) == title, title
+        # A listing still keeps its series number.
+        from bookrs.api.main import _series
+        assert _series(w("Catching Fire (The Hunger Games, #2) [Paperback]")) == ("hunger games", "2")
+
     def test_a_boxed_set_is_a_number_of_its_own(self):
         from bookrs.api.main import _same_work
         box = self._w("Harry Potter Collection (Harry Potter, #1-6)")

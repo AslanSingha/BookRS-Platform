@@ -923,7 +923,7 @@ _RECORDED_SERIES = re.compile(
 def _series(work) -> tuple[str, str] | None:
     """(series name, number): from the title's "(Name, #3)", else from the
     series the library recorded (490)."""
-    m = _SERIES.search(work.title or "")
+    m = _SERIES.search(_title(work))
     if m:
         return (_norm(m.group(1)),
                 re.sub(r"\s", "", m.group(2)).replace("\u2013", "-"))
@@ -937,16 +937,55 @@ def _series(work) -> tuple[str, str] | None:
     return None
 
 
+# A shop's listing copied in as a title, seen 29 Dec on the OPAC homepage:
+# "TheIncendiary's Trail by McCreet, James ( Author ) ON Jan-01-2010,
+# Paperback" beside "The Incendiary's Trail". What a seller adds is cut
+# before titles are compared: "by <name> ( Author )" and all after it, a
+# trailing format ("Paperback", "[Hardcover]") or bracketed date, and an
+# article run into the next word ("TheIncendiary's"). The record itself is
+# not changed; only the comparison sees the cut title.
+_LISTING_BY = re.compile(
+    r"\s+by\s+[^()\[\]]{1,80}?(?:\(\s*(?:author|editor|illustrator|translator|contributor)s?\s*\)"
+    r"|\s+on\s+[a-z]{3}-\d{1,2}-\d{4}\b).*$", re.IGNORECASE)
+_FORMAT = (r"(?:mass\s+market\s+paperback|paperback|hardcover|hardback|kindle\s+edition|"
+           r"audio\s*cd|audiobook|board\s+book|library\s+binding)")
+# A format is cut only where a listing sets it apart -- in brackets, in
+# parentheses of its own, or after a comma, colon or dash: "The Art of the
+# Paperback" and "... with Audio CD" are titles. "Board Book" alone at the
+# end is the one format cut after a space ("Elmer Board Book").
+_LISTING_TAIL = re.compile(
+    r"(?:\s*\[\s*(?:" + _FORMAT + r"|[a-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{4})\s*\]"
+    r"|\s*\(\s*" + _FORMAT + r"\s*\)"
+    r"|\s*[,;:\-\u2013]\s*" + _FORMAT +
+    r"|\s+board\s+book)\s*$", re.IGNORECASE)
+_GLUED_ARTICLE = re.compile(r"^(The|An|A)(?=[A-Z][a-z])")
+
+
+def _title(work) -> str:
+    """The title as compared: less anything a seller's listing added."""
+    title = (work.title or "").strip()
+    cut = _LISTING_BY.sub("", title)
+    while True:
+        shorter = _LISTING_TAIL.sub("", cut)
+        if shorter == cut:
+            break
+        cut = shorter
+    if cut == title:
+        return title
+    cut = cut.strip(" ,;:-\u2013")
+    return _GLUED_ARTICLE.sub(r"\1 ", cut) if cut else title
+
+
 def _base_title(work) -> str:
     """The title less its series marker and subtitle."""
-    title = _SERIES.sub("", work.title or "")
+    title = _SERIES.sub("", _title(work))
     title = re.split(r":|\s[-\u2013\u2014]\s", title, maxsplit=1)[0]
     return _norm(title)
 
 
 def _whole_title(work) -> str:
     """The title less its series marker only."""
-    return _norm(_SERIES.sub("", work.title or ""))
+    return _norm(_SERIES.sub("", _title(work)))
 
 
 def _name_parts(name: str) -> tuple[str, str]:
@@ -1006,7 +1045,7 @@ _PART = re.compile(r"\b(?:chapter|cap[ií]tulo|kapitel|excerpt|sampler)\b|"
 def _rule_cannot_join(a, b) -> bool:
     """Whether two records the title rules join are still two books: one
     is an adaptation, a set or a part that the other is not."""
-    ta, tb = a.title or "", b.title or ""
+    ta, tb = _title(a), _title(b)
     return any(bool(rx.search(ta)) != bool(rx.search(tb)) for rx in (_ADAPTATION, _SET, _PART))
 
 
@@ -1081,7 +1120,7 @@ _ADAPTATION = re.compile(r"\bgraphic novel\b", re.IGNORECASE)
 
 def _volume_numbers(work) -> frozenset:
     """The volume, part or set numbers in a title less its series marker."""
-    title = work.title or ""
+    title = _title(work)
     found = set()
     m = _SERIES.search(title)
     if m and not m.group(1).strip():
@@ -1099,7 +1138,7 @@ def _text_cannot_join(a, b) -> bool:
     titles (see above)."""
     if _volume_numbers(a) != _volume_numbers(b):
         return True
-    ta, tb = a.title or "", b.title or ""
+    ta, tb = _title(a), _title(b)
     if bool(_COLLECTION.search(ta)) != bool(_COLLECTION.search(tb)):
         return True
     if bool(_ADAPTATION.search(ta)) != bool(_ADAPTATION.search(tb)):
@@ -1125,7 +1164,7 @@ def _text_cannot_join(a, b) -> bool:
 
 def _subtitle(work) -> str:
     """The title after its main title (":" or a spaced dash), normalised."""
-    title = _SERIES.sub("", work.title or "")
+    title = _SERIES.sub("", _title(work))
     parts = re.split(r":|\s[-\u2013\u2014]\s", title, maxsplit=1)
     return _norm(parts[1]) if len(parts) == 2 else ""
 
