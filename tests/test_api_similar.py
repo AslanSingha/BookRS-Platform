@@ -562,3 +562,26 @@ class TestAShortPanelLooksDeeper:
         monkeypatch.setattr(main.queries, "similar_works", counting)
         client.get(f"/works/{crowded[0]}/similar", params={"limit": 3})
         assert depths == [4, 5, 20]
+
+    def test_a_window_reaches_past_the_rankers_pool(self, crowded, client, monkeypatch):
+        """The ranker reorders only its pool (50 by default, 3 here): a
+        deeper window must still return its full depth, or reading deeper
+        changes nothing -- what the first version of this did."""
+        import dataclasses
+        from bookrs.api import queries
+        self._windows(monkeypatch, (20,))
+        monkeypatch.setattr(queries, "RANK_WEIGHTS",
+                            dataclasses.replace(queries.RANK_WEIGHTS, pool=3))
+        body = client.get(f"/works/{crowded[0]}/similar", params={"limit": 3}).json()
+        assert [w["title"] for w in body["results"]] == ["Lanterns", "Orchards", "Far Book"]
+
+    def test_the_list_beyond_the_pool_is_in_content_order(self, crowded, monkeypatch):
+        import dataclasses
+        from bookrs.api import queries
+        monkeypatch.setattr(queries, "RANK_WEIGHTS",
+                            dataclasses.replace(queries.RANK_WEIGHTS, pool=3))
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            got = queries.similar_works(conn, crowded[0], limit=9)
+        assert [w.title for w in got] == [
+            "Lanterns", "Orchards", "Harbours", "Meadows", "Glaciers", "Bridges", "Deserts",
+            "Far Book", "Farther Book"]

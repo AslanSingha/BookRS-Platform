@@ -30,7 +30,7 @@ from bookrs.db.arrays import vector_cursor
 # of the target instead. Measured on the reference catalogue: an exact
 # author or title match scores 1.000, a related title ("la mythologie
 # celte" for "mythologie grecque") 0.579, and an unrelated one 0.000.
-from bookrs.recommend.rank import Candidate, RankWeights, rerank
+from bookrs.recommend.rank import Candidate, Ranked, RankWeights, rerank
 
 WORD_SIMILARITY_THRESHOLD = 0.45
 
@@ -437,6 +437,18 @@ def similar_works(conn: psycopg.Connection, work_id: int, limit: int = 10,
     query_factors, query_n_patrons = factors.get(work_id, (None, 0))
     ranked = rerank(candidates, query_factors, query_n_patrons,
                     weights, limit)
+    # The ranker reorders only its pool (the closest weights.pool). A
+    # caller that asks for more -- a record page reading deeper because
+    # one author's editions filled the first places -- gets the rest in
+    # content order after it, so the first places are unchanged and the
+    # list really reaches ``limit``.
+    if len(ranked) < limit and len(candidates) > len(ranked):
+        placed = {r.work_id for r in ranked}
+        ranked = ranked + [
+            Ranked(work_id=c.work_id, score=c.content_score, signal="content",
+                   content_score=c.content_score)
+            for c in candidates if c.work_id not in placed
+        ][: limit - len(ranked)]
     chosen = {r.work_id: r for r in ranked}
 
     detail = conn.execute(
