@@ -569,10 +569,13 @@ SIMILAR_DEEP = 50
 # Further windows, read only while the panel is still short. A book with
 # hundreds of editions, translations and companions by one author (Harry
 # Potter) can fill the first places with records that the per-author
-# limit and the edition grouping then remove, leaving two books; 3,000
-# reaches past them to other authors. Measured 30 Dec: Chamber of Secrets
-# 2 -> 6 books, 0.19 s.
-SIMILAR_DEEPER = (600, 3000)
+# limit and the edition grouping then remove, leaving two books. Each
+# step is read only if the one before left the panel short, and the
+# larger ones cost more (3,000 records about 2 s), so the steps are
+# small first. Measured 30 Dec: both Harry Potter pages fill at 120
+# (Chamber of Secrets 2 -> 6 books, 0.19 s); 600 and 3,000 are for a
+# page that 120 still leaves short.
+SIMILAR_DEEPER = (120, 600, 3000)
 
 
 @app.get("/works/{work_id}/similar")
