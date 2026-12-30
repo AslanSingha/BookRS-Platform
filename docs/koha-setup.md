@@ -41,14 +41,16 @@ running and changes nothing.
 
 ```bash
 # 2. Only after a full setup (a new container): what a new container lacks
-#    is the plugin's files, RESTBasicAuth, the time zone and the log
+#    is the plugin's files, RESTBasicAuth, the time zone, the two search
+#    settings ("Keyword search crashes on its facets" below) and the log
 #    ownership. Then restart Plack, so the plugin's routes are registered.
-#    Safe to run while the Zebra rebuild is still going.
+#    Safe to run while the Zebra rebuild is still going, and safe to repeat.
 D=$(docker exec kohadev-koha-1 bash -c "grep -m1 -o '<pluginsdir>[^<]*' /etc/koha/sites/kohadev/koha-conf.xml | sed 's/<pluginsdir>//'") && \
 docker cp koha-plugin/Koha/. "kohadev-koha-1:$D/Koha/" && docker exec kohadev-koha-1 chown -R kohadev-koha: "$D/Koha" && \
 docker exec kohadev-koha-1 koha-shell kohadev -c "perl /kohadevbox/koha/misc/devel/install_plugins.pl" && \
 docker exec kohadev-koha-1 koha-mysql kohadev -e "UPDATE systempreferences SET value='1' WHERE variable='RESTBasicAuth';" && \
 docker exec kohadev-koha-1 sed -i 's#<timezone>.*</timezone>#<timezone>Asia/Phnom_Penh</timezone>#' /etc/koha/sites/kohadev/koha-conf.xml && \
+docker exec kohadev-koha-1 bash -c 'f=/etc/koha/sites/kohadev/koha-conf.xml; sed -i "s#<use_zebra_facets>1</use_zebra_facets>#<use_zebra_facets>0</use_zebra_facets>#" $f; grep -q zebra_connection_timeout $f || sed -i "s#<use_zebra_facets>0</use_zebra_facets>#&\n <zebra_connection_timeout>120</zebra_connection_timeout>#" $f' && \
 docker restart kohadev-memcached-1 && \
 docker exec kohadev-koha-1 chown -R kohadev-koha:kohadev-koha /var/log/koha/kohadev && \
 docker exec kohadev-koha-1 koha-plack --restart kohadev && sleep 30 && \
@@ -289,6 +291,86 @@ Until 28 December 2026 every PC restart meant a new container (the
 duplicate-user defect above), so a restart cost an afternoon at this
 catalogue size. With `tools/ktd/resume.sh` only a new container pays it: the
 first start with `resume.yml`, or after the Koha image changes.
+
+### Keyword search crashes on its facets
+
+**Symptom.** Some keyword searches in the OPAC answer "No results found!",
+"You did not specify any search criteria" and a yellow box: `Can't call
+method "raw" on an undefined value at /kohadevbox/koha/C4/Search.pm line 784`.
+The same search can work once and crash the next time. On 30 December 2026
+"the school of wizard" did; "school of wizard" mostly did not.
+
+**Cause, measured.** Line 784 is in `_get_facet_from_result_set`: Koha asks
+Zebra for each "Refine your search" facet (Topics, Authors, Collections…) and
+calls `->raw` on the answer before checking that there is one. With
+`use_zebra_facets` 1, Zebra counts each facet over its whole index. Timed
+call by call (a wrapper around ZOOM, command-line run of `opac-search.pl`):
+
+| Zebra call | school of wizard | the school of wizard |
+|---|---|---|
+| the search itself | 0.22 s | 0.78 s |
+| Topics facet (`su-to`) | 8.6 s | **29.0 s** |
+| Authors facet (`au`) | 5.7 s | 18.7 s |
+| Collection facet (`ccode`) | 2.4 s | 8.0 s |
+
+Koha's limit for one Zebra request is `zebra_connection_timeout`, 30 s when
+the config does not set it (`C4/Context.pm`). A facet at 29 s finishes or
+not depending on what else Zebra is doing and how much of its index is in
+memory (about 16 GB of index; WSL gives Docker half the PC's memory, 15.5 GB
+of 32 GB). Past the limit Zebra hands back nothing and line 784 dies. The
+query, the index and the search settings are not the cause: run directly,
+both searches return 380 records and every facet.
+
+**Fix (30 December 2026).** Two lines in the container's own
+`/etc/koha/sites/kohadev/koha-conf.xml`, then a Plack restart:
+
+- `<use_zebra_facets>0</use_zebra_facets>`: Koha counts the facets itself,
+  from the records it fetched for the page (`maxRecordsForFacets`, 20).
+  The results are unchanged; the sidebar counts cover those records rather
+  than every match. Raise `maxRecordsForFacets` for fuller counts.
+- `<zebra_connection_timeout>120</zebra_connection_timeout>`: a margin for
+  the slowest searches.
+
+After it "the school of wizard" takes 1.9 s (61 s before). Searches that are
+whole sentences of common words stay slow (12-20 s for "a boy who discovers
+he is a wizard"): fuzzy matching, stemming and truncation expand every word.
+That is Koha's keyword search at this catalogue size; search by meaning
+answers the same sentence in 0.2 s. A new container starts without the two
+lines; part 2 of the start-up writes them again. To undo by hand, the copy
+made on 30 December is `koha-conf.xml.bak` beside the file:
+
+```bash
+docker exec kohadev-koha-1 bash -c 'cp /etc/koha/sites/kohadev/koha-conf.xml.bak /etc/koha/sites/kohadev/koha-conf.xml && koha-plack --restart kohadev'
+```
+
+### Records deleted without indexing stay in the search index
+
+`DelBiblio($biblionumber, { skip_record_index => 1 })` removes a record
+without telling Zebra, which is much faster for a batch. It needs a full
+rebuild afterwards, or Zebra keeps the deleted records. On 28 November 2026
+28,000 duplicate records left by an interrupted import were deleted this way
+and no rebuild followed; Koha's keyword search then gave answers the
+database could not explain (a single hit for "school of wizard" on a record
+that does not contain "school"). The rebuild, about 2 h 10 min for 889,501
+records:
+
+```bash
+docker exec kohadev-koha-1 koha-rebuild-zebra -f -b -v kohadev
+```
+
+The platform is unaffected either way: it reads Koha's `biblio` table, not
+the index. Afterwards check that Zebra's server is up, start it if not, and
+only then restart Plack (Plack's workers keep the connections they opened):
+
+```bash
+docker exec kohadev-koha-1 pgrep -a zebrasrv || docker exec kohadev-koha-1 koha-zebra --start kohadev
+docker exec kohadev-koha-1 koha-plack --restart kohadev
+```
+
+On 30 December the server was found stopped after the rebuild and
+`koha-zebra --restart` did not start it (it printed nothing); `--start` did.
+Its logs (`zebra-error.log`, `zebra-output.log`) were empty, so why it had
+stopped is not known.
 
 ### The time zone does not survive a recreate
 
