@@ -562,14 +562,16 @@ def get_work(work_id: int) -> dict:
 # six ever meets.
 SIMILAR_EDITION_SLACK = 10
 # How far down a similar-books list is read when editions and
-# translations of the page's own book crowd its top.
-SIMILAR_DEEP = 120
+# translations of the page's own book crowd its top. 50 is what this read
+# always delivered (it was 120, but the ranker returned at most its pool
+# of 50 until step 89b): pages whose panel fills here cost what they did.
+SIMILAR_DEEP = 50
 # Further windows, read only while the panel is still short. A book with
 # hundreds of editions, translations and companions by one author (Harry
-# Potter) can fill 120 places with records that the per-author limit and
-# the edition grouping then remove, leaving two books; 3,000 reaches past
-# them to other authors. Each window is one more multiply over the
-# vectors the API already holds.
+# Potter) can fill the first places with records that the per-author
+# limit and the edition grouping then remove, leaving two books; 3,000
+# reaches past them to other authors. Measured 30 Dec: Chamber of Secrets
+# 2 -> 6 books, 0.19 s.
 SIMILAR_DEEPER = (600, 3000)
 
 
