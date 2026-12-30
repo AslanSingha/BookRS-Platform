@@ -484,3 +484,81 @@ class TestSameWork:
         from bookrs.api.main import _same_work
         assert not _same_work(self._w("The White City"), self._w("The White City", "Alec Michod"),
                               0.98)
+
+
+@pytest.fixture
+def crowded():
+    """A page whose closest records are all one author's other books, as
+    Harry Potter's are on the full catalogue: the per-author limit keeps
+    two of them, and the other authors' books lie further down."""
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL not set")
+    try:
+        conn = psycopg.connect(TEST_DATABASE_URL, connect_timeout=3)
+    except psycopg.OperationalError:
+        pytest.skip("database not reachable")
+    import math
+
+    def at(cos, k):       # a unit vector this close to [1, 0, ...], each in its own direction
+        v = [0.0] * 16
+        v[0], v[k] = cos, math.sqrt(1 - cos * cos)
+        return v
+
+    crowd = ["Lanterns", "Orchards", "Harbours", "Meadows", "Glaciers", "Bridges", "Deserts"]
+    records = [("The Page Book", "Crowd Author", at(1.0, 1))]
+    records += [(t, "Crowd Author", at(0.79 - 0.01 * j, 2 + j)) for j, t in enumerate(crowd)]
+    records += [("Far Book", "Other Writer", at(0.60, 10)),
+                ("Farther Book", "Third Writer", at(0.59, 11))]
+    with conn:
+        conn.execute("TRUNCATE sources RESTART IDENTITY CASCADE")
+        sid = conn.execute("INSERT INTO sources (name, base_url) VALUES ('k', 'mysql://k') "
+                           "RETURNING id").fetchone()[0]
+        ids = []
+        for j, (title, author, vector) in enumerate(records):
+            wid = conn.execute(
+                "INSERT INTO works (source_id, source_record_id, title, authors, "
+                "content_hash, items_hash) VALUES (%s, %s, %s, %s, 'c', 'i') RETURNING id",
+                (sid, f"K:{j}", title, [author])).fetchone()[0]
+            conn.execute(
+                "INSERT INTO embeddings (work_id, vector, dimensions, model, "
+                "embedder_version, source_hash) VALUES (%s, %s, 16, 'test', 1, 'c')",
+                (wid, vector))
+            ids.append(wid)
+        conn.commit()
+    from bookrs.api import vectors
+    vectors.CATALOGUE = vectors.CatalogueVectors()
+    return ids
+
+
+class TestAShortPanelLooksDeeper:
+    """Windows scaled down: the first reads 4 records, the deep one 5,
+    so both hold only the crowd; the deeper one reaches the others."""
+
+    def _windows(self, monkeypatch, deeper):
+        from bookrs.api import main
+        monkeypatch.setattr(main, "SIMILAR_EDITION_SLACK", 1)
+        monkeypatch.setattr(main, "SIMILAR_DEEP", 5)
+        monkeypatch.setattr(main, "SIMILAR_DEEPER", deeper)
+
+    def test_without_deeper_windows_the_panel_is_short(self, crowded, client, monkeypatch):
+        self._windows(monkeypatch, ())
+        body = client.get(f"/works/{crowded[0]}/similar", params={"limit": 3}).json()
+        assert [w["title"] for w in body["results"]] == ["Lanterns", "Orchards"]
+
+    def test_a_deeper_window_fills_it_with_other_authors(self, crowded, client, monkeypatch):
+        self._windows(monkeypatch, (20,))
+        body = client.get(f"/works/{crowded[0]}/similar", params={"limit": 3}).json()
+        assert [w["title"] for w in body["results"]] == ["Lanterns", "Orchards", "Far Book"]
+
+    def test_it_stops_at_the_first_window_that_fills_the_panel(self, crowded, client, monkeypatch):
+        from bookrs.api import main, queries
+        self._windows(monkeypatch, (20, 50))
+        depths, real = [], queries.similar_works
+
+        def counting(conn, work_id, limit=10, **kw):
+            depths.append(limit)
+            return real(conn, work_id, limit=limit, **kw)
+
+        monkeypatch.setattr(main.queries, "similar_works", counting)
+        client.get(f"/works/{crowded[0]}/similar", params={"limit": 3})
+        assert depths == [4, 5, 20]

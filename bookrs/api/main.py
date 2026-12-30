@@ -564,6 +564,13 @@ SIMILAR_EDITION_SLACK = 10
 # How far down a similar-books list is read when editions and
 # translations of the page's own book crowd its top.
 SIMILAR_DEEP = 120
+# Further windows, read only while the panel is still short. A book with
+# hundreds of editions, translations and companions by one author (Harry
+# Potter) can fill 120 places with records that the per-author limit and
+# the edition grouping then remove, leaving two books; 3,000 reaches past
+# them to other authors. Each window is one more multiply over the
+# vectors the API already holds.
+SIMILAR_DEEPER = (600, 3000)
 
 
 @app.get("/works/{work_id}/similar")
@@ -610,23 +617,33 @@ def similar(
         # Asked for more than the page shows: editions of one book are
         # separate records, and each edition dropped below makes room
         # for the next book.
-        found = queries.similar_works(conn, work_id, limit=limit + SIMILAR_EDITION_SLACK,
-                                      exclude_title_only=exclude_title_only,
-                                      cross_source=cross_source)
+        # One book, one place: the best-ranked edition of each book, and
+        # no edition of the book the page is about (its other edition is
+        # not a similar book, it is the same one).
+        own = _canonical_key(probe)
+
+        def distinct(found):
+            return _distinct_from(
+                probe, [w for w in _collapse_editions(found) if _canonical_key(w) != own])
+
+        def read(depth):
+            return queries.similar_works(conn, work_id, limit=depth,
+                                         exclude_title_only=exclude_title_only,
+                                         cross_source=cross_source)
+
+        found = read(limit + SIMILAR_EDITION_SLACK)
+        results = distinct(found)
         if len(found) >= limit + SIMILAR_EDITION_SLACK:
             # A much-translated book can fill the first window with its
-            # own editions; look deeper once rather than show a short
-            # panel.
-            found = queries.similar_works(conn, work_id, limit=SIMILAR_DEEP,
-                                          exclude_title_only=exclude_title_only,
-                                          cross_source=cross_source)
+            # own editions; look deeper rather than show a short panel,
+            # and deeper again only while the panel stays short.
+            for depth in (SIMILAR_DEEP, *SIMILAR_DEEPER):
+                found = read(depth)
+                results = distinct(found)
+                if len(results) >= limit or len(found) < depth:
+                    break
+        results = results[:limit]
         signal = queries.FACTORS.signal(conn)
-    # One book, one place: the best-ranked edition of each book, and no
-    # edition of the book the page is about (its other edition is not a
-    # similar book, it is the same one).
-    own = _canonical_key(probe)
-    results = _distinct_from(
-        probe, [w for w in _collapse_editions(found) if _canonical_key(w) != own])[:limit]
     return {
         "work_id": work_id,
         "count": len(results),
